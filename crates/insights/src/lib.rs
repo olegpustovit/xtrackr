@@ -9,11 +9,9 @@ pub mod query;
 pub mod settings;
 pub mod ua;
 
-pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
-
 /// Apply insights migrations (after core migrations).
 pub async fn migrate(pool: &sqlx::PgPool) -> Result<(), sqlx::migrate::MigrateError> {
-    let mut m = sqlx::migrate::Migrator { ..MIGRATOR.clone() };
+    let mut m = sqlx::migrate!("./migrations");
     m.set_ignore_missing(true);
     m.run(pool).await
 }

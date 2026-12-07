@@ -10,7 +10,7 @@ pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool, sqlx::Er
         .connect(url)
         .await?;
     // Optional modules (insights) keep their own migrations in the same table; tolerate them.
-    let mut migrator = sqlx::migrate::Migrator { ..MIGRATOR.clone() };
+    let mut migrator = sqlx::migrate!("./migrations");
     migrator.set_ignore_missing(true);
     migrator.run(&pool).await?;
     Ok(pool)
