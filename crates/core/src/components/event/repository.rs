@@ -153,7 +153,8 @@ where
                  $15::text[]
              ) AS batch (client_id, site, browser_id, session_id, ts, name, path, referrer,
                          utm_source, utm_medium, utm_campaign, browser_family, order_id, value_cents, currency)
-             LEFT JOIN browser_customers bc ON bc.browser_id = batch.browser_id
+             LEFT JOIN sites s ON s.host = batch.site
+             LEFT JOIN browser_customers bc ON bc.tenant_id = s.tenant_id AND bc.browser_id = batch.browser_id
              ON CONFLICT (client_id) DO NOTHING",
             self.client_id.as_slice() as _,
             self.site.as_slice() as _,

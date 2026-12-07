@@ -4,7 +4,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 use xtrackr_core::components::event::{BrowserFamily, Event};
 
-use super::{Config, Mode, SITE, TimestampUnit};
+use super::{CHECKOUT_SITE, Config, Mode, SITE, TimestampUnit};
 
 const VISIT_GAP_MS: i64 = 30 * 60 * 1000;
 const SAFARI_EXPIRY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -132,6 +132,7 @@ pub(super) fn simulate(config: &Config, session: Session) -> Result<Vec<Step>> {
             Kind::Orders => ("order", Some(format!("{}-{index}", session.session))),
         };
         let mut event_browser = browser;
+        let mut site = SITE;
         let mut path = format!("/product/{}", input.aid);
         let continues_visit = events.peek().is_some_and(|next| {
             let gap = i128::from(next.ts) - i128::from(input.ts);
@@ -145,6 +146,7 @@ pub(super) fn simulate(config: &Config, session: Session) -> Result<Vec<Step>> {
         let mut pixel_index = 0;
         if order_id.is_some() {
             if rng.chance(config.p_xdomain) {
+                site = CHECKOUT_SITE;
                 path = format!("/checkout/{}", input.aid);
                 if !fpta {
                     event_browser = consent.then(|| ids.uuid());
@@ -157,7 +159,7 @@ pub(super) fn simulate(config: &Config, session: Session) -> Result<Vec<Step>> {
         steps.push(Step {
             event: Event {
                 client_id: event_ids.uuid(),
-                site: SITE.into(),
+                site: site.into(),
                 browser_id: event_browser,
                 session_id: visit_id,
                 ts,
@@ -285,6 +287,8 @@ mod tests {
         assert!(carried[0].event.browser_id.is_some());
         assert_eq!(carried[0].event.browser_id, carried[1].event.browser_id);
         assert_eq!(carried[1].event.browser_id, carried[2].event.browser_id);
+        assert_eq!(carried[1].event.site, SITE);
+        assert_eq!(carried[2].event.site, CHECKOUT_SITE);
         assert_eq!(carried[1].login, carried[1].event.browser_id);
         config.p_link_carry = 0.0;
         let lost = simulate(&config, session(1, &events))?;
@@ -295,6 +299,7 @@ mod tests {
         let baseline = simulate(&config, session(1, &events))?;
         assert_ne!(baseline[0].event.browser_id, baseline[1].event.browser_id);
         assert_ne!(baseline[1].event.browser_id, baseline[2].event.browser_id);
+        assert_eq!(baseline[2].event.site, CHECKOUT_SITE);
         assert!(baseline.iter().all(|step| step.login.is_none()));
         config.p_refuse = 1.0;
         for mode in [Mode::Baseline, Mode::Fpta] {

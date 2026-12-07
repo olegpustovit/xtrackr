@@ -78,11 +78,14 @@ async fn order(pool: &PgPool, site: &str, id: &str, value: Option<i64>, first_se
 
 /// Range 2026-12-01..2026-12-04: activity on the 1st and 3rd, the 2nd empty, plus rows just outside.
 async fn fixture(pool: &PgPool) {
+    super::event::workspace(pool, &["a.com", "b.com", "none.com"]).await;
     let b1 = Some(Uuid::from_u128(1));
     let b2 = Some(Uuid::from_u128(2));
     insert(
         pool,
         &[
+            pv("2026-11-27T23:59:59.999Z", "/out", b2),
+            pv("2026-11-28T00:00:00Z", "/out", b1),
             pv("2026-11-30T23:59:59.999Z", "/out", b1),
             Ev {
                 referrer: Some("r.com"),
@@ -152,6 +155,22 @@ async fn report_covers_every_field_and_range_boundaries(pool: PgPool) {
         }
     );
     assert_eq!(
+        r.previous,
+        Totals {
+            pageviews: 2,
+            visitors: 1,
+            sessions: 1,
+            conversions: 1,
+            revenue_cents: 9,
+        }
+    );
+    let mut hours = vec![[0; 24]; 7];
+    hours[1][0] = 1;
+    hours[1][10] = 1;
+    hours[1][11] = 1;
+    hours[3][23] = 1;
+    assert_eq!(r.hours, hours);
+    assert_eq!(
         r.days,
         vec![
             d("2026-12-01", 3, 1, 1, 1),
@@ -177,6 +196,7 @@ async fn report_limits_top_lists(pool: PgPool) {
     )
     .await
     .unwrap();
+    assert_eq!(r.hours.iter().flatten().sum::<i64>(), 4);
     assert_eq!(r.pages, vec![row("/a", 2)]);
     assert_eq!(r.utm_sources, vec![row("ads", 1)]);
     assert_eq!(r.events, vec![row("signup", 1)]);
@@ -222,6 +242,8 @@ async fn report_empty_range(pool: PgPool) {
     let t = at("2026-12-01T00:00:00Z");
     let r = stats::report(&pool, "a.com", t, t, 10).await.unwrap();
     assert!(r.days.is_empty());
+    assert_eq!(r.previous, Totals::default());
+    assert_eq!(r.hours, vec![[0; 24]; 7]);
     assert_eq!(r.totals.pageviews, 0);
 }
 

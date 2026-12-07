@@ -27,15 +27,34 @@ pub(super) fn event() -> Event {
     }
 }
 
+pub(super) async fn workspace(pool: &PgPool, sites: &[&str]) -> i64 {
+    sqlx::query_scalar!(
+        r#"WITH tenant AS (INSERT INTO tenants (name, created_at) VALUES ('Test', now()) RETURNING id),
+              registered AS (
+                  INSERT INTO sites (host, tenant_id, created_at)
+                  SELECT host, id, now() FROM tenant CROSS JOIN unnest($1::text[]) AS host
+              )
+         SELECT id AS "id!" FROM tenant"#,
+        sites as _,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[sqlx::test]
 async fn batch_deduplicates_and_resolves_customers(pool: PgPool) {
-    let customer =
-        sqlx::query_scalar!("INSERT INTO customers (created_at) VALUES (now()) RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let tenant = workspace(&pool, &["example.com"]).await;
+    workspace(&pool, &["other.example.com"]).await;
+    let customer = sqlx::query_scalar!(
+        "INSERT INTO customers (tenant_id, created_at) VALUES ($1, now()) RETURNING id",
+        tenant
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let browser = Uuid::new_v4();
-    sqlx::query!("INSERT INTO browser_customers (browser_id, customer_id, created_at) VALUES ($1, $2, now())", browser, customer)
+    sqlx::query!("INSERT INTO browser_customers (tenant_id, browser_id, customer_id, created_at) VALUES ($1, $2, $3, now())", tenant, browser, customer)
         .execute(&pool).await.unwrap();
 
     let known = Event {
@@ -60,6 +79,12 @@ async fn batch_deduplicates_and_resolves_customers(pool: PgPool) {
             .unwrap(),
         1
     );
+    let foreign = Event {
+        site: "other.example.com".into(),
+        browser_id: Some(browser),
+        ..event()
+    };
+    assert_eq!(insert_batch(&pool, &[foreign]).await.unwrap(), 1);
     assert_eq!(insert_batch(&pool, &[]).await.unwrap(), 0);
     let row = sqlx::query!(
         "SELECT customer_id, referrer, browser_family FROM events WHERE client_id = $1",
@@ -76,12 +101,13 @@ async fn batch_deduplicates_and_resolves_customers(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        Some(2)
+        Some(3)
     );
 }
 
 #[sqlx::test]
 async fn ingest_flush_and_shutdown_drain(pool: PgPool) {
+    workspace(&pool, &["example.com"]).await;
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(
@@ -118,6 +144,7 @@ async fn ingest_flush_and_shutdown_drain(pool: PgPool) {
 
 #[sqlx::test]
 async fn ingest_rejects_full_queue(pool: PgPool) {
+    workspace(&pool, &["example.com"]).await;
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(
@@ -149,6 +176,7 @@ async fn count(pool: &PgPool) -> i64 {
 
 #[sqlx::test]
 async fn ingest_reports_failed_batch_and_continues(pool: PgPool) {
+    workspace(&pool, &["example.com"]).await;
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(

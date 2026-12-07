@@ -21,6 +21,7 @@ use xtrackr_core::components::{
 use simulation::{Session, Step};
 
 const SITE: &str = "replay.example.test";
+const CHECKOUT_SITE: &str = "checkout.replay.example.test";
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 const USAGE: &str = "xtrackr replay --database-url URL --input FILE --out FILE --mode fpta|baseline [--reset] [--seed N] [--limit N] [--ts-unit ms|s] [--p-safari P] [--p-refuse P] [--p-inapp P] [--p-login P] [--p-xdomain P] [--p-link-carry P] [--webhook N]";
 
@@ -175,7 +176,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     let pool = xtrackr_core::db::connect(&config.database_url, 4)
         .await
         .context("connect replay database")?;
-    let mut truth = metrics::Truth::prepare(&pool, config.reset).await?;
+    let (mut truth, tenant_id) = metrics::Truth::prepare(&pool, config.reset).await?;
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(
@@ -206,7 +207,7 @@ pub async fn run(args: &[String]) -> Result<()> {
                 .remember(user, &steps)
                 .await
                 .with_context(|| format!("store truth for session {user}"))?;
-            replay_session(&pool, &ingest, &identity, &config, user, steps)
+            replay_session(&pool, &ingest, &identity, tenant_id, &config, user, steps)
                 .await
                 .with_context(|| format!("replay session {user}"))?;
         }
@@ -221,7 +222,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     let read = reader.await;
     replayed?;
     let sessions = read.context("join replay input reader")??;
-    let metrics = truth.measure(config.mode).await?;
+    let metrics = truth.measure(tenant_id, config.mode).await?;
     let wall_seconds = start.elapsed().as_secs_f64();
     let output = serde_json::json!({
         "config": config,
@@ -281,6 +282,7 @@ async fn replay_session(
     pool: &PgPool,
     ingest: &Ingest,
     identity: &Identity,
+    tenant_id: i64,
     config: &Config,
     user: i64,
     steps: Vec<Step>,
@@ -297,14 +299,19 @@ async fn replay_session(
             if let Some(browser) = login {
                 ingest.flush().await?;
                 identity
-                    .identify(&[browser], &identifiers, event.ts)
+                    .identify(tenant_id, &[browser], &identifiers, event.ts)
                     .await?;
             }
             let customer_id = if config.mode == Mode::Fpta {
                 ingest.flush().await?;
                 Some(
                     identity
-                        .identify(event.browser_id.as_slice(), &identifiers, event.ts)
+                        .identify(
+                            tenant_id,
+                            event.browser_id.as_slice(),
+                            &identifiers,
+                            event.ts,
+                        )
                         .await?
                         .customer_id,
                 )
@@ -312,7 +319,7 @@ async fn replay_session(
                 None
             };
             let mut report = OrderReport {
-                site: event.site.clone(),
+                site: SITE.into(),
                 order_id: order_id.clone(),
                 source: OrderSource::Pixel,
                 at: event.ts,
@@ -346,7 +353,9 @@ async fn replay_session(
             ingest.submit(event).await?;
             if let Some(browser) = login {
                 ingest.flush().await?;
-                identity.identify(&[browser], &identifiers, at).await?;
+                identity
+                    .identify(tenant_id, &[browser], &identifiers, at)
+                    .await?;
             }
         }
     }

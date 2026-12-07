@@ -54,9 +54,10 @@ async fn order_customer(pool: &PgPool, id: &str) -> Option<i64> {
 
 #[sqlx::test]
 async fn rejects_empty(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     assert!(matches!(
         identity(&pool)
-            .identify(&[], &[(Email, "invalid")], Utc::now())
+            .identify(tenant, &[], &[(Email, "invalid")], Utc::now())
             .await,
         Err(IdentityError::Empty)
     ));
@@ -64,12 +65,14 @@ async fn rejects_empty(pool: PgPool) {
 
 #[sqlx::test]
 async fn creates_and_reuses_by_normalized_identifier(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let at = Utc::now();
     let browser = Uuid::new_v4();
-    assert_eq!(identity.customer_of(browser).await.unwrap(), None);
+    assert_eq!(identity.customer_of(tenant, browser).await.unwrap(), None);
     let created = identity
         .identify(
+            tenant,
             &[],
             &[
                 (Email, " Ada+test@Example.com "),
@@ -90,7 +93,7 @@ async fn creates_and_reuses_by_normalized_identifier(pool: PgPool) {
         Some(1)
     );
     let reused = identity
-        .identify(&[browser], &[(Email, "ada@example.com")], at)
+        .identify(tenant, &[browser], &[(Email, "ada@example.com")], at)
         .await
         .unwrap();
     assert_eq!(
@@ -101,13 +104,14 @@ async fn creates_and_reuses_by_normalized_identifier(pool: PgPool) {
         }
     );
     assert_eq!(
-        identity.customer_of(browser).await.unwrap(),
+        identity.customer_of(tenant, browser).await.unwrap(),
         Some(reused.customer_id)
     );
 }
 
 #[sqlx::test]
 async fn merges_many_into_lowest(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let at = Utc::now();
     let browsers = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
@@ -119,7 +123,7 @@ async fn merges_many_into_lowest(pool: PgPool) {
     {
         ids.push(
             identity
-                .identify(&[browser], &[(Email, email)], at)
+                .identify(tenant, &[browser], &[(Email, email)], at)
                 .await
                 .unwrap()
                 .customer_id,
@@ -128,7 +132,7 @@ async fn merges_many_into_lowest(pool: PgPool) {
     let event = event(&pool, browsers[1], at - TimeDelta::days(40), Some(ids[1])).await;
     order(&pool, "order", browsers[2], at, Some(ids[2])).await;
     let merged = identity
-        .identify(&[browsers[2], browsers[1], browsers[0]], &[], at)
+        .identify(tenant, &[browsers[2], browsers[1], browsers[0]], &[], at)
         .await
         .unwrap();
     assert_eq!(
@@ -141,7 +145,7 @@ async fn merges_many_into_lowest(pool: PgPool) {
         }
     );
     let retry = identity
-        .identify(&[browsers[2], browsers[1], browsers[0]], &[], at)
+        .identify(tenant, &[browsers[2], browsers[1], browsers[0]], &[], at)
         .await
         .unwrap();
     assert_eq!(
@@ -156,10 +160,16 @@ async fn merges_many_into_lowest(pool: PgPool) {
     assert_eq!(event_customer(&pool, event).await, Some(ids[0]));
     assert_eq!(order_customer(&pool, "order").await, Some(ids[0]));
     for browser in browsers {
-        assert_eq!(identity.customer_of(browser).await.unwrap(), Some(ids[0]));
+        assert_eq!(
+            identity.customer_of(tenant, browser).await.unwrap(),
+            Some(ids[0])
+        );
     }
     for email in ["b@example.com", "c@example.com"] {
-        let resolved = identity.identify(&[], &[(Email, email)], at).await.unwrap();
+        let resolved = identity
+            .identify(tenant, &[], &[(Email, email)], at)
+            .await
+            .unwrap();
         assert_eq!(resolved.customer_id, ids[0]);
         assert!(!resolved.created);
     }
@@ -177,27 +187,29 @@ async fn merges_many_into_lowest(pool: PgPool) {
 
 #[sqlx::test]
 async fn links_two_browsers_without_identifiers(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let a = Uuid::new_v4();
     let b = Uuid::new_v4();
     let resolved = identity
-        .identify(&[a, b, a], &[], Utc::now())
+        .identify(tenant, &[a, b, a], &[], Utc::now())
         .await
         .unwrap();
     assert!(resolved.created);
     assert!(resolved.merged.is_empty());
     assert_eq!(
-        identity.customer_of(a).await.unwrap(),
+        identity.customer_of(tenant, a).await.unwrap(),
         Some(resolved.customer_id)
     );
     assert_eq!(
-        identity.customer_of(b).await.unwrap(),
+        identity.customer_of(tenant, b).await.unwrap(),
         Some(resolved.customer_id)
     );
 }
 
 #[sqlx::test]
 async fn rehydrates_window_and_converges_on_retry(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let at = Utc::now();
     let browser = Uuid::new_v4();
@@ -212,7 +224,7 @@ async fn rehydrates_window_and_converges_on_retry(pool: PgPool) {
     order(&pool, "unrelated", other, at, None).await;
     let identifiers = [(Email, "ada@example.com")];
     let first = identity
-        .identify(&[browser], &identifiers, at)
+        .identify(tenant, &[browser], &identifiers, at)
         .await
         .unwrap();
     assert!(first.created);
@@ -229,7 +241,7 @@ async fn rehydrates_window_and_converges_on_retry(pool: PgPool) {
     );
     assert_eq!(order_customer(&pool, "unrelated").await, None);
     let second = identity
-        .identify(&[browser], &identifiers, at)
+        .identify(tenant, &[browser], &identifiers, at)
         .await
         .unwrap();
     assert_eq!(
@@ -245,6 +257,7 @@ async fn rehydrates_window_and_converges_on_retry(pool: PgPool) {
 
 #[sqlx::test]
 async fn concurrent_overlapping_keys_converge(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let a = Uuid::new_v4();
     let b = Uuid::new_v4();
@@ -254,8 +267,8 @@ async fn concurrent_overlapping_keys_converge(pool: PgPool) {
     let right = [b, a];
     let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(
-            identity.identify(&left, &email, at),
-            identity.identify(&right, &email, at)
+            identity.identify(tenant, &left, &email, at),
+            identity.identify(tenant, &right, &email, at)
         )
     })
     .await
@@ -274,6 +287,7 @@ async fn concurrent_overlapping_keys_converge(pool: PgPool) {
 
 #[sqlx::test]
 async fn concurrent_merges_through_different_keys_converge(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
     let at = Utc::now();
     let [a, b, c] = std::array::from_fn(|_| Uuid::new_v4());
@@ -282,7 +296,7 @@ async fn concurrent_merges_through_different_keys_converge(pool: PgPool) {
     for (browser, email) in [a, b, c].into_iter().zip(emails) {
         ids.push(
             identity
-                .identify(&[browser], &[(Email, email)], at)
+                .identify(tenant, &[browser], &[(Email, email)], at)
                 .await
                 .unwrap()
                 .customer_id,
@@ -293,15 +307,18 @@ async fn concurrent_merges_through_different_keys_converge(pool: PgPool) {
     let identifiers = [(Email, emails[1]), (Email, emails[2])];
     let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(
-            identity.identify(&browsers, &[], at),
-            identity.identify(&[], &identifiers, at)
+            identity.identify(tenant, &browsers, &[], at),
+            identity.identify(tenant, &[], &identifiers, at)
         )
     })
     .await
     .unwrap();
     assert_eq!(left.unwrap().merged.len() + right.unwrap().merged.len(), 2);
     for browser in [a, b, c] {
-        assert_eq!(identity.customer_of(browser).await.unwrap(), Some(ids[0]));
+        assert_eq!(
+            identity.customer_of(tenant, browser).await.unwrap(),
+            Some(ids[0])
+        );
     }
     assert_eq!(
         sqlx::query_scalar!("SELECT count(*) FROM customers WHERE merged_into IS NULL")
@@ -309,5 +326,85 @@ async fn concurrent_merges_through_different_keys_converge(pool: PgPool) {
             .await
             .unwrap(),
         Some(1)
+    );
+}
+
+#[sqlx::test]
+async fn identity_and_rehydration_are_workspace_scoped(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
+    let other = super::event::workspace(&pool, &["other.example.com"]).await;
+    let identity = identity(&pool);
+    let at = Utc::now();
+    let browser = Uuid::new_v4();
+    let local_event = event(&pool, browser, at, None).await;
+    let foreign_event = event(&pool, browser, at, None).await;
+    order(&pool, "local", browser, at, None).await;
+    order(&pool, "foreign", browser, at, None).await;
+    sqlx::query!(
+        "UPDATE events SET site = 'other.example.com' WHERE id = $1",
+        foreign_event
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!("UPDATE orders SET site = 'other.example.com' WHERE order_id = 'foreign'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let email = [(Email, "ada@example.com")];
+    let local = identity
+        .identify(tenant, &[browser], &email, at)
+        .await
+        .unwrap();
+    assert!(local.created);
+    assert_eq!(local.rehydrated, 1);
+    assert_eq!(
+        event_customer(&pool, local_event).await,
+        Some(local.customer_id)
+    );
+    assert_eq!(event_customer(&pool, foreign_event).await, None);
+    assert_eq!(
+        order_customer(&pool, "local").await,
+        Some(local.customer_id)
+    );
+    assert_eq!(identity.customer_of(other, browser).await.unwrap(), None);
+    assert_eq!(
+        sqlx::query_scalar!("SELECT customer_id FROM orders WHERE order_id = 'foreign'")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let foreign = identity
+        .identify(other, &[browser], &email, at)
+        .await
+        .unwrap();
+    assert!(foreign.created);
+    assert_eq!(foreign.rehydrated, 1);
+    assert_ne!(local.customer_id, foreign.customer_id);
+    assert_eq!(
+        event_customer(&pool, local_event).await,
+        Some(local.customer_id)
+    );
+    assert_eq!(
+        event_customer(&pool, foreign_event).await,
+        Some(foreign.customer_id)
+    );
+    assert_eq!(
+        identity.customer_of(tenant, browser).await.unwrap(),
+        Some(local.customer_id)
+    );
+    assert_eq!(
+        identity.customer_of(other, browser).await.unwrap(),
+        Some(foreign.customer_id)
+    );
+    assert_eq!(
+        sqlx::query_scalar!("SELECT customer_id FROM orders WHERE order_id = 'foreign'")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        Some(foreign.customer_id)
     );
 }

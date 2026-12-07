@@ -3,7 +3,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 
-#[derive(Debug, Serialize, PartialEq)]
+#[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Totals {
     pub pageviews: i64,
     /// Distinct browser IDs (consented visitors only; cookieless hits have none).
@@ -32,7 +32,10 @@ pub struct Row {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Report {
     pub totals: Totals,
+    pub previous: Totals,
     pub days: Vec<Day>,
+    /// Pageviews by UTC hour, Monday first.
+    pub hours: Vec<[i64; 24]>,
     pub pages: Vec<Row>,
     pub referrers: Vec<Row>,
     pub utm_sources: Vec<Row>,
@@ -48,40 +51,48 @@ pub async fn report(
     to: DateTime<Utc>,
     limit: i64,
 ) -> Result<Report, sqlx::Error> {
-    // Two scans of events_site_ts, run concurrently: days + totals, then the top lists.
+    // Two scans of events_site_ts, run concurrently: days and totals, plus top lists and hours.
     let (day_rows, top_rows) = tokio::try_join!(
         // ROLLUP adds the totals row (day NULL); generate_series keeps empty days.
         sqlx::query!(
             r#"
             WITH e AS (
-                SELECT day,
+                SELECT prior, day,
                        count(*) FILTER (WHERE name = 'pageview') AS pageviews,
                        count(DISTINCT browser_id) AS visitors,
                        count(DISTINCT session_id) AS sessions
-                FROM (SELECT (ts AT TIME ZONE 'UTC')::date AS day, name, browser_id, session_id
-                      FROM events WHERE site = $1 AND ts >= $2 AND ts < $3) x
-                GROUP BY ROLLUP (day)
+                FROM (SELECT ts < $2 AS prior,
+                             CASE WHEN ts >= $2 THEN (ts AT TIME ZONE 'UTC')::date END AS day,
+                             name, browser_id, session_id
+                      FROM events WHERE site = $1 AND ts >= ($2::timestamptz AT TIME ZONE 'UTC' - ($3::timestamptz - $2::timestamptz))
+                             AT TIME ZONE 'UTC' AND ts < $3) x
+                GROUP BY prior, ROLLUP (day)
+                HAVING NOT prior OR GROUPING(day) = 1
             ), o AS (
-                SELECT day, count(*) AS conversions, sum(value_cents)::int8 AS revenue
-                FROM (SELECT (first_seen AT TIME ZONE 'UTC')::date AS day, value_cents
-                      FROM orders WHERE site = $1 AND first_seen >= $2 AND first_seen < $3) x
-                GROUP BY ROLLUP (day)
+                SELECT prior, day, count(*) AS conversions, sum(value_cents)::int8 AS revenue
+                FROM (SELECT first_seen < $2 AS prior,
+                             CASE WHEN first_seen >= $2 THEN (first_seen AT TIME ZONE 'UTC')::date END AS day,
+                             value_cents
+                      FROM orders WHERE site = $1 AND first_seen >= ($2::timestamptz AT TIME ZONE 'UTC' - ($3::timestamptz - $2::timestamptz))
+                             AT TIME ZONE 'UTC' AND first_seen < $3) x
+                GROUP BY prior, ROLLUP (day)
+                HAVING NOT prior OR GROUPING(day) = 1
             ), d AS (
-                SELECT g::date AS day
+                SELECT false AS prior, g::date AS day
                 FROM generate_series(date_trunc('day', $2 AT TIME ZONE 'UTC'),
                                      ($3 AT TIME ZONE 'UTC') - interval '1 microsecond',
                                      interval '1 day') g
-                UNION ALL SELECT NULL
+                UNION ALL VALUES (false, NULL::date), (true, NULL::date)
             )
-            SELECT d.day AS "day?",
+            SELECT d.prior AS "prior!", d.day AS "day?",
                    coalesce(e.pageviews, 0) AS "pageviews!",
                    coalesce(e.visitors, 0) AS "visitors!",
                    coalesce(e.sessions, 0) AS "sessions!",
                    coalesce(o.conversions, 0) AS "conversions!",
                    coalesce(o.revenue, 0) AS "revenue_cents!"
             FROM d
-            LEFT JOIN e ON coalesce(e.day, 'infinity') = coalesce(d.day, 'infinity')
-            LEFT JOIN o ON coalesce(o.day, 'infinity') = coalesce(d.day, 'infinity')
+            LEFT JOIN e ON e.prior = d.prior AND coalesce(e.day, 'infinity') = coalesce(d.day, 'infinity')
+            LEFT JOIN o ON o.prior = d.prior AND coalesce(o.day, 'infinity') = coalesce(d.day, 'infinity')
             ORDER BY d.day NULLS FIRST
             "#,
             site,
@@ -89,29 +100,34 @@ pub async fn report(
             to
         )
         .fetch_all(pool),
-        // One pass with GROUPING SETS; kind 0 pages, 1 referrers, 2 utm sources, 3 events.
+        // One pass with GROUPING SETS; kind 0 pages, 1 referrers, 2 utm sources, 3 events, 4 hours.
         sqlx::query!(
             r#"
-            SELECT kind AS "kind!", key AS "key!", n AS "count!"
+            SELECT kind AS "kind!", key AS "key?", bucket AS "bucket?", n AS "count!"
             FROM (
-                SELECT kind, key, n, row_number() OVER (PARTITION BY kind ORDER BY n DESC, key) AS rn
+                SELECT kind, key, bucket, n, row_number() OVER (PARTITION BY kind ORDER BY n DESC, key) AS rn
                 FROM (
                     SELECT CASE WHEN GROUPING(path) = 0 THEN 0
                                 WHEN GROUPING(referrer) = 0 THEN 1
                                 WHEN GROUPING(utm_source) = 0 THEN 2
-                                ELSE 3 END AS kind,
-                           coalesce(path, referrer, utm_source, ev) AS key,
+                                WHEN GROUPING(ev) = 0 THEN 3
+                                ELSE 4 END AS kind,
+                           coalesce(path, referrer, utm_source, ev) AS key, bucket,
                            count(*) AS n
                     FROM (SELECT CASE WHEN name = 'pageview' THEN path END AS path,
                                  CASE WHEN name = 'pageview' THEN referrer END AS referrer,
                                  CASE WHEN name = 'pageview' THEN utm_source END AS utm_source,
-                                 CASE WHEN name <> 'pageview' THEN name END AS ev
+                                 CASE WHEN name <> 'pageview' THEN name END AS ev,
+                                 CASE WHEN name = 'pageview' THEN
+                                     (extract(isodow FROM ts AT TIME ZONE 'UTC')::int - 1) * 24
+                                     + extract(hour FROM ts AT TIME ZONE 'UTC')::int
+                                 END AS bucket
                           FROM events WHERE site = $1 AND ts >= $2 AND ts < $3) x
-                    GROUP BY GROUPING SETS ((path), (referrer), (utm_source), (ev))
+                    GROUP BY GROUPING SETS ((path), (referrer), (utm_source), (ev), (bucket))
                 ) g
-                WHERE key IS NOT NULL
+                WHERE key IS NOT NULL OR bucket IS NOT NULL
             ) r
-            WHERE rn <= $4
+            WHERE kind = 4 OR rn <= $4
             ORDER BY kind, rn
             "#,
             site,
@@ -122,14 +138,9 @@ pub async fn report(
         .fetch_all(pool),
     )?;
 
-    let mut totals = Totals {
-        pageviews: 0,
-        visitors: 0,
-        sessions: 0,
-        conversions: 0,
-        revenue_cents: 0,
-    };
-    let mut days = Vec::with_capacity(day_rows.len().saturating_sub(1));
+    let mut totals = Totals::default();
+    let mut previous = Totals::default();
+    let mut days = Vec::with_capacity(day_rows.len().saturating_sub(2));
     for r in day_rows {
         match r.day {
             Some(day) => days.push(Day {
@@ -140,7 +151,8 @@ pub async fn report(
                 conversions: r.conversions,
             }),
             None => {
-                totals = Totals {
+                let period = if r.prior { &mut previous } else { &mut totals };
+                *period = Totals {
                     pageviews: r.pageviews,
                     visitors: r.visitors,
                     sessions: r.sessions,
@@ -152,10 +164,17 @@ pub async fn report(
     }
 
     let mut lists: [Vec<Row>; 4] = Default::default();
+    let mut hours = vec![[0; 24]; 7];
     for r in top_rows {
-        if let Some(list) = usize::try_from(r.kind).ok().and_then(|k| lists.get_mut(k)) {
+        if let Some(bucket) = r.bucket {
+            let bucket = bucket as usize;
+            hours[bucket / 24][bucket % 24] = r.count;
+        }
+        if let Some(key) = r.key
+            && let Some(list) = lists.get_mut(r.kind as usize)
+        {
             list.push(Row {
-                key: r.key,
+                key,
                 count: r.count,
             });
         }
@@ -163,7 +182,9 @@ pub async fn report(
     let [pages, referrers, utm_sources, events] = lists;
     Ok(Report {
         totals,
+        previous,
         days,
+        hours,
         pages,
         referrers,
         utm_sources,
