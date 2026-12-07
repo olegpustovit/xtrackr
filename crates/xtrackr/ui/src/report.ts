@@ -2,6 +2,13 @@ import type { Day } from "./api"
 
 const iso = (d: Date) => d.toISOString().slice(0, 10)
 
+export const presets = [
+  { key: "today", label: "Today", days: 1 },
+  { key: "7d", label: "7d", days: 7 },
+  { key: "30d", label: "30d", days: 30 },
+  { key: "90d", label: "90d", days: 90 },
+] as const
+
 // UTC dates; `to` is exclusive (tomorrow), so the range ends with today.
 export function range(days: number, now = new Date()) {
   const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1))
@@ -22,6 +29,23 @@ export function fillDays(days: Day[], from: string, to: string): Day[] {
 
 export const count = (n: number) => n.toLocaleString("en-US")
 
+// 12,345 stays exact; larger figures shorten to 123.4k / 1.2M.
+export function short(n: number) {
+  if (n < 100_000) return count(n)
+  if (n < 1_000_000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k"
+  return (n / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M"
+}
+
 // Totals mix currencies, so revenue is shown as a plain amount in major units.
 export const money = (cents: number) =>
   (cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// Rounded percent change against the previous period; null when there is nothing to compare.
+export function delta(now: number, prev: number) {
+  if (prev === 0) return null
+  return Math.round(((now - prev) / prev) * 100)
+}
+
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+// "2026-12-07" -> "Dec 7"
+export const dayLabel = (day: string) => `${months[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`

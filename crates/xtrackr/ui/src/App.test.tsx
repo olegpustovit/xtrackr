@@ -1,61 +1,85 @@
-import { afterEach, expect, test, vi } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { App } from "./App"
-import { fillDays, money, range } from "./report"
-import report from "../fixtures/report.json"
-import sites from "../fixtures/sites.json"
+import { createMock } from "../mock/api"
+import { delta, fillDays, money, range, short } from "./report"
 
-// Fake server: token "dev" logs in, everything else is 401 until then.
+// Routes fetch through the same fake API that `bun run mock` serves.
 function mockFetch() {
-  let authed = false
+  const mock = createMock()
   const calls: string[] = []
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    calls.push(`${init?.method ?? "GET"} ${url}`)
-    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
-    if (url === "/api/login") {
-      authed = JSON.parse(String(init?.body)).token === "dev"
-      return new Response(null, { status: authed ? 204 : 401 })
-    }
-    if (url === "/api/logout") return (authed = false), new Response(null, { status: 204 })
-    if (!authed) return new Response(null, { status: 401 })
-    if (url === "/api/sites") return json(sites)
-    return json(report)
+    const method = init?.method ?? "GET"
+    calls.push(`${method} ${url}`)
+    const r = mock(method, url, init?.body ? JSON.parse(String(init.body)) : {})
+    return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status })
   })
   return calls
 }
 
+beforeEach(() => history.replaceState(null, "", "/dashboard/"))
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
 
-test("login, report, logout", async () => {
+async function signIn(password: string) {
+  fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "dev" } })
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } })
+  fireEvent.submit(screen.getByLabelText("Password").closest("form")!)
+}
+
+test("sign in, report, presets, settings, sign out", async () => {
   const calls = mockFetch()
+  vi.stubGlobal("confirm", () => true)
   render(<App />)
-  const input = await screen.findByLabelText("Admin token")
+  expect(await screen.findByText("Sign in with Microapps ID")).toBeTruthy()
 
-  fireEvent.change(input, { target: { value: "nope" } })
-  fireEvent.click(screen.getByText("Log in"))
-  expect(await screen.findByText("Wrong token")).toBeTruthy()
+  await signIn("nope")
+  expect(await screen.findByText("Wrong username or password")).toBeTruthy()
 
-  fireEvent.change(input, { target: { value: "dev" } })
-  fireEvent.click(screen.getByText("Log in"))
+  await signIn("dev")
   expect(await screen.findByText("Top pages")).toBeTruthy()
   expect(screen.getByText("/pricing")).toBeTruthy()
   expect(screen.getByRole("img", { name: /per day/ })).toBeTruthy()
   const { from, to } = range(30)
   expect(calls).toContain(`GET /api/report?site=example.com&from=${from}&to=${to}`)
+  expect(screen.getByText("+12%")).toBeTruthy()
 
-  fireEvent.click(screen.getByText("7 days"))
+  fireEvent.click(screen.getByText("7d"))
+  expect(location.search).toBe("?w=w1&site=example.com&range=7d")
   expect(calls).toContain(`GET /api/report?site=example.com&from=${range(7).from}&to=${to}`)
 
-  fireEvent.click(screen.getByText("Log out"))
-  expect(await screen.findByLabelText("Admin token")).toBeTruthy()
+  fireEvent.click(screen.getByText("Settings"))
+  expect(location.pathname).toBe("/dashboard/settings")
+  expect(await screen.findByText("alice")).toBeTruthy()
+  fireEvent.click(screen.getByText("Rotate token"))
+
+  fireEvent.click(screen.getByText("Sign out"))
+  expect(await screen.findByLabelText("Password")).toBeTruthy()
+})
+
+test("workspace without sites offers to add one", async () => {
+  mockFetch()
+  history.replaceState(null, "", "/dashboard/?w=w2")
+  render(<App />)
+  await signIn("dev")
+  expect(await screen.findByText("Side project has no sites yet")).toBeTruthy()
+  fireEvent.change(screen.getByLabelText("Site hostname"), { target: { value: "new.example" } })
+  fireEvent.click(screen.getByText("Add site"))
+  expect((await screen.findAllByText("new.example")).length).toBeGreaterThan(0)
+})
+
+test("OIDC callback errors read as sentences", async () => {
+  mockFetch()
+  history.replaceState(null, "", "/dashboard/?error=not_linked")
+  render(<App />)
+  expect(await screen.findByText(/No xtrackr account is linked to that Microapps ID account/)).toBeTruthy()
 })
 
 test("range is UTC with exclusive end", () => {
   expect(range(7, new Date("2026-12-07T23:30:00-05:00"))).toEqual({ from: "2026-12-02", to: "2026-12-09" })
-  expect(range(30, new Date("2026-12-07T10:00:00Z"))).toEqual({ from: "2026-11-08", to: "2026-12-08" })
+  expect(range(1, new Date("2026-12-07T10:00:00Z"))).toEqual({ from: "2026-12-07", to: "2026-12-08" })
 })
 
 test("fillDays adds missing days as zeros", () => {
@@ -63,6 +87,12 @@ test("fillDays adds missing days as zeros", () => {
   expect(d.map((x) => [x.day, x.pageviews])).toEqual([["2026-12-01", 0], ["2026-12-02", 5], ["2026-12-03", 0]])
 })
 
-test("money formats cents", () => {
+test("formatting and deltas", () => {
   expect(money(123456)).toBe("1,234.56")
+  expect(short(12345)).toBe("12,345")
+  expect(short(123456)).toBe("123.5k")
+  expect(short(2_000_000)).toBe("2M")
+  expect(delta(112, 100)).toBe(12)
+  expect(delta(92, 100)).toBe(-8)
+  expect(delta(5, 0)).toBeNull()
 })

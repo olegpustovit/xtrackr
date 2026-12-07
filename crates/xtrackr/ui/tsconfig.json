@@ -13,5 +13,5 @@
     "resolveJsonModule": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "vite.config.ts", "scripts"]
+  "include": ["src", "mock", "vite.config.ts", "scripts"]
 }

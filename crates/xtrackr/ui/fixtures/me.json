@@ -1,0 +1,36 @@
+{
+ "user": {
+  "id": "u1",
+  "username": "dev",
+  "has_password": true
+ },
+ "oidc_linked": false,
+ "workspaces": [
+  {
+   "id": "w1",
+   "name": "Acme",
+   "role": "owner",
+   "sites": [
+    "example.com",
+    "shop.example.org"
+   ],
+   "webhook": true
+  },
+  {
+   "id": "w2",
+   "name": "Side project",
+   "role": "owner",
+   "sites": [],
+   "webhook": false
+  },
+  {
+   "id": "w3",
+   "name": "Northwind",
+   "role": "member",
+   "sites": [
+    "northwind.dev"
+   ],
+   "webhook": false
+  }
+ ]
+}

@@ -1,178 +1,129 @@
 import { useEffect, useState } from "react"
-import { api, Unauthorized, type Report as ReportData, type Row } from "./api"
-import { Chart } from "./Chart"
-import { count, fillDays, money, range } from "./report"
+import { api, ApiError, message, type Config, type Me } from "./api"
+import { href, navigate, onLink, useRoute } from "./route"
+import { presets } from "./report"
+import { Report } from "./Report"
+import { Settings } from "./Settings"
+import { SignIn } from "./SignIn"
+
+type Session = { config: Config; me: Me | null }
 
 export function App() {
-  const [view, setView] = useState<"loading" | "login" | "report">("loading")
-  const [sites, setSites] = useState<string[]>([])
+  const [session, setSession] = useState<Session | null>(null)
   const [error, setError] = useState("")
 
-  // Any 401 sends the owner back to the login form.
-  const onError = (e: unknown) => {
-    if (e instanceof Unauthorized) setView("login")
-    else setError(e instanceof Error ? e.message : String(e))
+  // Loads the public config and the signed-in user; a 401 means signed out.
+  async function load() {
+    try {
+      const config = await api<Config>("/api/config")
+      const me = await api<Me>("/api/me").catch((e) => {
+        if (e instanceof ApiError && e.status === 401) return null
+        throw e
+      })
+      setSession({ config, me })
+      setError("")
+    } catch (e) {
+      setError(message(e))
+    }
   }
 
-  const loadSites = () =>
-    api<string[]>("/api/sites").then((s) => {
-      setSites(s)
-      setError("")
-      setView("report")
-    }, onError)
-
   useEffect(() => {
-    loadSites()
+    load()
   }, [])
 
-  const logout = () => api("/api/logout", {}).then(() => setView("login"), onError)
-
-  return (
-    <main>
-      <header>
-        <h1>xtrackr</h1>
-        {view === "report" && (
-          <button type="button" className="link" onClick={logout}>
-            Log out
-          </button>
-        )}
-      </header>
-      {error && <p role="alert" className="error">{error}</p>}
-      {view === "login" && <Login onDone={loadSites} />}
-      {view === "report" && <Report sites={sites} onError={onError} />}
-    </main>
-  )
+  if (error) return <p className="fatal" role="alert">{error}</p>
+  if (!session) return null
+  if (!session.me) return <SignIn config={session.config} onDone={load} />
+  return <Shell config={session.config} me={session.me} reload={load} />
 }
 
-function Login({ onDone }: { onDone: () => void }) {
-  const [token, setToken] = useState("")
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
+export type Ctx = { config: Config; me: Me; reload: () => Promise<void>; fail: (e: unknown) => string }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    setError("")
-    try {
-      await api("/api/login", { token })
-      onDone()
-    } catch (err) {
-      setError(err instanceof Unauthorized ? "Wrong token" : err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
+function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => Promise<void> }) {
+  const { page, params } = useRoute()
+  const ws = me.workspaces.find((w) => w.id === params.get("w")) ?? me.workspaces[0]
+  const site = ws?.sites.find((s) => s === params.get("site")) ?? ws?.sites[0]
+  const range = presets.find((p) => p.key === params.get("range"))?.key ?? "30d"
+  const callbackError = params.get("error")
+
+  // A 401 anywhere means the session ended: reload to show the sign-in screen.
+  const fail = (e: unknown) => {
+    if (e instanceof ApiError && e.status === 401) reload()
+    return message(e)
   }
+  const ctx: Ctx = { config, me, reload, fail }
+
+  const logout = () => api("/api/auth/logout", "POST").then(() => navigate(href("", {})), fail).then(reload)
+  const link = (p: string, extra: Record<string, string | undefined> = {}) =>
+    href(p, { w: ws?.id, site, range: range === "30d" ? undefined : range, ...extra })
 
   return (
-    <form className="login" onSubmit={submit}>
-      <label htmlFor="token">Admin token</label>
-      <input
-        id="token"
-        type="password"
-        autoComplete="current-password"
-        required
-        value={token}
-        onChange={(e) => setToken(e.target.value)}
-      />
-      {error && <p role="alert" className="error">{error}</p>}
-      <button type="submit" disabled={busy}>
-        Log in
-      </button>
-    </form>
-  )
-}
-
-const presets = [7, 30, 90]
-
-function Report({ sites, onError }: { sites: string[]; onError: (e: unknown) => void }) {
-  const [site, setSite] = useState(sites[0] ?? "")
-  const [days, setDays] = useState(30)
-  const [data, setData] = useState<{ key: string; report: ReportData } | null>(null)
-  const { from, to } = range(days)
-  const key = `site=${encodeURIComponent(site)}&from=${from}&to=${to}`
-
-  useEffect(() => {
-    if (!site) return
-    let live = true
-    api<ReportData>(`/api/report?${key}`).then((report) => live && setData({ key, report }), (e) => live && onError(e))
-    return () => {
-      live = false
-    }
-  }, [key])
-
-  if (sites.length === 0) return <p className="muted">No sites yet.</p>
-  const report = data?.report
-  const t = report?.totals
-
-  return (
-    <>
-      <div className="controls">
-        <label>
-          Site{" "}
-          <select value={site} onChange={(e) => setSite(e.target.value)}>
-            {sites.map((s) => (
-              <option key={s}>{s}</option>
+    <div className="shell">
+      <aside className="side">
+        <a className="brand" href={link("")} onClick={onLink}>
+          xtrackr
+        </a>
+        {me.workspaces.length > 0 && (
+          <label className="field ws">
+            <span className="cap">Workspace</span>
+            <select value={ws?.id} onChange={(e) => navigate(href(page, { w: e.target.value }))}>
+              {me.workspaces.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {ws && ws.sites.length > 0 && (
+          <nav className="sect sites" aria-label="Sites">
+            <span className="cap">Sites</span>
+            {ws.sites.map((s) => (
+              <a key={s} href={link("", { site: s })} onClick={onLink} aria-current={page === "" && s === site ? "page" : undefined}>
+                {s}
+              </a>
             ))}
-          </select>
-        </label>
-        <div className="presets" role="group" aria-label="Date range">
-          {presets.map((n) => (
-            <button key={n} type="button" aria-pressed={n === days} onClick={() => setDays(n)}>
-              {n} days
-            </button>
-          ))}
+          </nav>
+        )}
+        <nav className="sect views" aria-label="Views">
+          <span className="cap">View</span>
+          <a href={link("")} onClick={onLink} aria-current={page === "" ? "page" : undefined}>
+            Report
+          </a>
+          <a href={link("settings")} onClick={onLink} aria-current={page === "settings" ? "page" : undefined}>
+            Settings
+          </a>
+        </nav>
+        <div className="who">
+          <span>{me.user.username}</span>
+          <button type="button" className="link" onClick={logout}>
+            Sign out
+          </button>
         </div>
-        {data?.key !== key && <span className="muted">Loading…</span>}
-      </div>
-      {report && t && (
-        <>
-          <dl className="tiles">
-            <Tile label="Pageviews" value={count(t.pageviews)} />
-            <Tile label="Visitors" value={count(t.visitors)} />
-            <Tile label="Sessions" value={count(t.sessions)} />
-            <Tile label="Conversions" value={count(t.conversions)} />
-            <Tile label="Revenue" value={money(t.revenue_cents)} />
-          </dl>
-          <Chart days={fillDays(report.days, from, to)} />
-          <div className="tables">
-            <Table title="Top pages" rows={report.pages} />
-            <Table title="Referrers" rows={report.referrers} />
-            <Table title="UTM sources" rows={report.utm_sources} />
-            <Table title="Events" rows={report.events} />
-          </div>
-        </>
-      )}
-    </>
-  )
-}
-
-function Tile({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
+      </aside>
+      <main className="main">
+        {callbackError && <p className="banner" role="alert">{oidcError(callbackError, config)}</p>}
+        {page === "settings" ? (
+          <Settings ctx={ctx} ws={ws} />
+        ) : (
+          <Report ctx={ctx} ws={ws} site={site} range={range} link={link} />
+        )}
+      </main>
     </div>
   )
 }
 
-function Table({ title, rows }: { title: string; rows: Row[] }) {
-  return (
-    <section>
-      <h2>{title}</h2>
-      {rows.length === 0 ? (
-        <p className="muted">None</p>
-      ) : (
-        <table>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.key}>
-                <td>{r.key || "(none)"}</td>
-                <td className="num">{count(r.count)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </section>
-  )
+// Plain sentences for the ?error= codes the OIDC callback redirects with.
+export function oidcError(code: string, config: Config) {
+  const label = config.oidc?.label ?? "the identity provider"
+  switch (code) {
+    case "not_linked":
+      return `No xtrackr account is linked to that ${label} account, and signup is closed.`
+    case "already_linked":
+      return `That ${label} account is already linked to another xtrackr user.`
+    case "email_unverified":
+      return `Your ${label} email address is not verified yet. Verify it and try again.`
+    default:
+      return `Sign-in with ${label} did not complete. Please try again.`
+  }
 }

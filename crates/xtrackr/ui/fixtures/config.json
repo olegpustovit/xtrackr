@@ -1,0 +1,7 @@
+{
+ "signup": true,
+ "oidc": {
+  "label": "Microapps ID",
+  "start": "/auth/oidc/start"
+ }
+}
