@@ -7,8 +7,8 @@ use sqlx::{PgConnection, PgPool};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountError {
-    #[error("invalid username")]
-    InvalidUsername,
+    #[error("invalid email")]
+    InvalidEmail,
     #[error("password must be 10 to 256 characters")]
     WeakPassword,
     #[error("invalid site host")]
@@ -19,7 +19,7 @@ pub enum AccountError {
     NotFound,
     #[error("not allowed")]
     Forbidden,
-    #[error("wrong username or password")]
+    #[error("wrong email or password")]
     BadCredentials,
     #[error("password hashing failed")]
     Hash,
@@ -40,7 +40,7 @@ pub enum Role {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct User {
     pub id: i64,
-    pub username: String,
+    pub email: String,
     /// False for users created by OIDC sign-in without a password.
     pub has_password: bool,
 }
@@ -58,24 +58,25 @@ pub struct Workspace {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Member {
     pub user_id: i64,
-    pub username: String,
+    pub email: String,
     pub role: Role,
 }
 
-/// Lower-case; 3 to 32 of [a-z0-9._-]; must start with a letter or digit.
-pub fn normalize_username(raw: &str) -> Result<String, AccountError> {
-    if !(3..=32).contains(&raw.len())
-        || !raw
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        || !raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+/// Trim and lower-case an account email, preserving plus aliases.
+pub fn normalize_email(raw: &str) -> Result<String, AccountError> {
+    let email = raw.trim().to_lowercase();
+    let Some((local, domain)) = email.split_once('@') else {
+        return Err(AccountError::InvalidEmail);
+    };
+    if local.is_empty()
+        || domain.contains('@')
+        || !domain.contains('.')
+        || domain.contains(char::is_whitespace)
+        || email.chars().count() > 254
     {
-        return Err(AccountError::InvalidUsername);
+        return Err(AccountError::InvalidEmail);
     }
-    Ok(raw.to_ascii_lowercase())
+    Ok(email)
 }
 
 /// Lower-case host without scheme, port, path or trailing dot; letters, digits, '-' and '.'; at least one dot or "localhost".
@@ -160,66 +161,63 @@ impl Accounts {
     /// Create a user with a password (argon2id, run on spawn_blocking) and a workspace they own, in one transaction.
     pub async fn sign_up(
         &self,
-        username: &str,
+        email: &str,
         password: &str,
         workspace: &str,
         now: DateTime<Utc>,
     ) -> Result<User, AccountError> {
-        let username = normalize_username(username)?;
+        let email = normalize_email(email)?;
         let hash = hash_password(password).await?;
         let mut tx = self.pool.begin().await?;
-        let id = sqlx::query_scalar!("INSERT INTO users (username, password_hash, created_at) VALUES ($1, $2, $3) RETURNING id", username, hash, now).fetch_one(&mut *tx).await?;
+        let id = sqlx::query_scalar!(
+            "INSERT INTO users (email, password_hash, created_at) VALUES ($1, $2, $3) RETURNING id",
+            email,
+            hash,
+            now
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         insert_workspace(&mut tx, id, workspace, now).await?;
         tx.commit().await?;
         Ok(User {
             id,
-            username,
+            email,
             has_password: true,
         })
     }
-    /// Create a user without a password (OIDC sign-up) and a workspace they own. Picks a free username
-    /// from `preferred` (adding -2, -3, ... when taken), then links (issuer, subject).
+    /// Create a password-less user with a verified email, an owned workspace and an identity link.
     pub async fn sign_up_external(
         &self,
-        preferred: &str,
+        email: &str,
         issuer: &str,
         subject: &str,
         workspace: &str,
         now: DateTime<Utc>,
     ) -> Result<User, AccountError> {
-        let preferred = normalize_username(preferred)?;
+        let email = normalize_email(email)?;
         let mut tx = self.pool.begin().await?;
-        let mut username = preferred.clone();
-        let mut suffix = 2_u64;
-        let id = loop {
-            let id = sqlx::query_scalar!("INSERT INTO users (username, created_at) VALUES ($1, $2) ON CONFLICT (username) DO NOTHING RETURNING id", username, now).fetch_optional(&mut *tx).await?;
-            if let Some(id) = id {
-                break id;
-            }
-            let ending = format!("-{suffix}");
-            let prefix = &preferred[..preferred.len().min(32 - ending.len())];
-            username = format!("{prefix}{ending}");
-            suffix += 1;
-        };
+        let id = sqlx::query_scalar!(
+            "INSERT INTO users (email, created_at) VALUES ($1, $2) RETURNING id",
+            email,
+            now
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         insert_identity(&mut tx, id, issuer, subject, now).await?;
         insert_workspace(&mut tx, id, workspace, now).await?;
         tx.commit().await?;
         Ok(User {
             id,
-            username,
+            email,
             has_password: false,
         })
     }
     /// Check a password. Unknown users and users without a password take the same time (verify against a dummy hash).
-    pub async fn verify_password(
-        &self,
-        username: &str,
-        password: &str,
-    ) -> Result<User, AccountError> {
-        let username = normalize_username(username).unwrap_or_default();
+    pub async fn verify_password(&self, email: &str, password: &str) -> Result<User, AccountError> {
+        let email = normalize_email(email).unwrap_or_default();
         let row = sqlx::query!(
-            "SELECT id, username, password_hash FROM users WHERE username = $1",
-            username
+            "SELECT id, email, password_hash FROM users WHERE email = $1",
+            email
         )
         .fetch_optional(&self.pool)
         .await?;
@@ -227,7 +225,7 @@ impl Accounts {
             if password_matches(password, row.password_hash).await? {
                 return Ok(User {
                     id: row.id,
-                    username: row.username,
+                    email: row.email,
                     has_password: true,
                 });
             }
@@ -282,7 +280,7 @@ impl Accounts {
     ) -> Result<Option<User>, AccountError> {
         Ok(sqlx::query_as!(
             User,
-            r#"SELECT u.id, u.username, u.password_hash IS NOT NULL AS "has_password!"
+            r#"SELECT u.id, u.email, u.password_hash IS NOT NULL AS "has_password!"
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = $1 AND s.expires_at > $2"#,
             &token_hash(token)[..],
@@ -310,6 +308,18 @@ impl Accounts {
         )
     }
 
+    /// Look up a user by their normalized email.
+    pub async fn user_by_email(&self, email: &str) -> Result<Option<User>, AccountError> {
+        let email = normalize_email(email)?;
+        Ok(sqlx::query_as!(
+            User,
+            r#"SELECT id, email, password_hash IS NOT NULL AS "has_password!" FROM users WHERE email = $1"#,
+            email
+        )
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// External identity -> user.
     pub async fn user_by_identity(
         &self,
@@ -318,7 +328,7 @@ impl Accounts {
     ) -> Result<Option<User>, AccountError> {
         Ok(sqlx::query_as!(
             User,
-            r#"SELECT u.id, u.username, u.password_hash IS NOT NULL AS "has_password!"
+            r#"SELECT u.id, u.email, u.password_hash IS NOT NULL AS "has_password!"
        FROM user_identities i JOIN users u ON u.id = i.user_id
        WHERE i.issuer = $1 AND i.subject = $2"#,
             issuer,
@@ -449,11 +459,11 @@ impl Accounts {
     pub async fn members(&self, actor: i64, tenant_id: i64) -> Result<Vec<Member>, AccountError> {
         let members = sqlx::query_as!(
             Member,
-            r#"SELECT m.user_id, u.username, m.role AS "role!: Role"
+            r#"SELECT m.user_id, u.email, m.role AS "role!: Role"
        FROM memberships m JOIN users u ON u.id = m.user_id
        WHERE m.tenant_id = $1 AND EXISTS (
            SELECT 1 FROM memberships WHERE tenant_id = $1 AND user_id = $2
-       ) ORDER BY u.username"#,
+       ) ORDER BY u.email"#,
             tenant_id,
             actor
         )
@@ -464,27 +474,27 @@ impl Accounts {
         }
         Ok(members)
     }
-    /// Owner only: add an existing user by username. NotFound when there is no such user.
+    /// Owner only: add an existing user by email. NotFound when there is no such user.
     pub async fn add_member(
         &self,
         actor: i64,
         tenant_id: i64,
-        username: &str,
+        email: &str,
         role: Role,
         now: DateTime<Utc>,
     ) -> Result<Member, AccountError> {
         let mut tx = self.pool.begin().await?;
         require_owner(&mut tx, actor, tenant_id).await?;
-        let username = normalize_username(username).map_err(|_| AccountError::NotFound)?;
+        let email = normalize_email(email).map_err(|_| AccountError::NotFound)?;
         let role_text = match role {
             Role::Owner => "owner",
             Role::Member => "member",
         };
-        let user_id = sqlx::query_scalar!("INSERT INTO memberships (tenant_id, user_id, role, created_at) SELECT $1, id, $3, $4 FROM users WHERE username = $2 RETURNING user_id", tenant_id, username, role_text, now).fetch_one(&mut *tx).await?;
+        let user_id = sqlx::query_scalar!("INSERT INTO memberships (tenant_id, user_id, role, created_at) SELECT $1, id, $3, $4 FROM users WHERE email = $2 RETURNING user_id", tenant_id, email, role_text, now).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(Member {
             user_id,
-            username,
+            email,
             role,
         })
     }

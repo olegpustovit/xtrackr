@@ -2,7 +2,7 @@ use base64::prelude::*;
 use chrono::{TimeDelta, Utc};
 use sqlx::PgPool;
 use xtrackr_core::components::account::{
-    AccountError, Accounts, Role, SiteDirectory, normalize_host, normalize_username, token_hash,
+    AccountError, Accounts, Role, SiteDirectory, normalize_email, normalize_host, token_hash,
 };
 
 const ISSUER: &str = "https://id.example.test";
@@ -10,12 +10,24 @@ const PASSWORD: &str = "test-password";
 
 #[sqlx::test]
 async fn normalization() {
-    assert_eq!(normalize_username("A.b_C-9").unwrap(), "a.b_c-9");
-    assert!(normalize_username(&"a".repeat(32)).is_ok());
-    for invalid in ["ab", "-abc", " abc", "abc!", "ébc", &"a".repeat(33)] {
+    assert_eq!(
+        normalize_email("  A.b+Tag@Example.COM  ").unwrap(),
+        "a.b+tag@example.com"
+    );
+    assert!(normalize_email(&format!("{}@a.test", "a".repeat(247))).is_ok());
+    for invalid in [
+        "",
+        "alice.example.com",
+        "@example.com",
+        "alice@",
+        "alice@example",
+        "alice@ex ample.com",
+        "alice@@example.com",
+        &format!("{}@a.test", "a".repeat(248)),
+    ] {
         assert!(matches!(
-            normalize_username(invalid),
-            Err(AccountError::InvalidUsername)
+            normalize_email(invalid),
+            Err(AccountError::InvalidEmail)
         ));
     }
     assert_eq!(
@@ -45,30 +57,52 @@ async fn password_signup_and_login(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let now = Utc::now();
     let user = accounts
-        .sign_up("Alice", PASSWORD, "First", now)
+        .sign_up(" Alice@Example.com ", PASSWORD, "First", now)
         .await
         .unwrap();
     assert!(user.has_password);
-    assert_eq!(user.username, "alice");
+    assert_eq!(user.email, "alice@example.com");
     let workspace = accounts.workspaces(user.id).await.unwrap().remove(0);
     assert_eq!(workspace.role, Role::Owner);
     assert_eq!(workspace.name, "First");
     assert_eq!(
-        accounts.verify_password("ALICE", PASSWORD).await.unwrap(),
+        accounts
+            .verify_password(" ALICE@EXAMPLE.COM ", PASSWORD)
+            .await
+            .unwrap(),
         user
     );
-    for (name, password) in [("alice", "wrong-password"), ("unknown", PASSWORD)] {
+    assert_eq!(
+        accounts.user_by_email(" ALICE@EXAMPLE.COM ").await.unwrap(),
+        Some(user)
+    );
+    assert!(
+        accounts
+            .user_by_email("unknown@example.com")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for (email, password) in [
+        ("alice@example.com", "wrong-password"),
+        ("unknown@example.com", PASSWORD),
+        ("invalid", PASSWORD),
+    ] {
         assert!(matches!(
-            accounts.verify_password(name, password).await,
+            accounts.verify_password(email, password).await,
             Err(AccountError::BadCredentials)
         ));
     }
     assert!(matches!(
-        accounts.sign_up("Alice", PASSWORD, "Duplicate", now).await,
+        accounts
+            .sign_up("Alice@example.com", PASSWORD, "Duplicate", now)
+            .await,
         Err(AccountError::Conflict)
     ));
     assert!(matches!(
-        accounts.sign_up("Bobby", "too short", "Weak", now).await,
+        accounts
+            .sign_up("Bobby@example.com", "too short", "Weak", now)
+            .await,
         Err(AccountError::WeakPassword)
     ));
 }
@@ -78,7 +112,7 @@ async fn sessions(pool: PgPool) {
     let accounts = Accounts::new(pool.clone());
     let now = Utc::now();
     let user = accounts
-        .sign_up_external("alice", ISSUER, "1", "First", now)
+        .sign_up_external("alice@example.com", ISSUER, "1", "First", now)
         .await
         .unwrap();
     let token = accounts.create_session(user.id, now, 1).await.unwrap();
@@ -124,15 +158,21 @@ async fn external_signup_and_links(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let now = Utc::now();
     let alice = accounts
-        .sign_up_external("Alice", ISSUER, "1", "First", now)
+        .sign_up_external("Alice@example.com", ISSUER, "1", "First", now)
         .await
         .unwrap();
+    assert!(matches!(
+        accounts
+            .sign_up_external("alice@example.com", ISSUER, "2", "Duplicate", now)
+            .await,
+        Err(AccountError::Conflict)
+    ));
     let second = accounts
-        .sign_up_external("alice", ISSUER, "2", "Second", now)
+        .sign_up_external("alice+second@example.com", ISSUER, "2", "Second", now)
         .await
         .unwrap();
-    assert_eq!(alice.username, "alice");
-    assert_eq!(second.username, "alice-2");
+    assert_eq!(alice.email, "alice@example.com");
+    assert_eq!(second.email, "alice+second@example.com");
     assert!(!alice.has_password);
     assert_eq!(
         accounts.user_by_identity(ISSUER, "2").await.unwrap(),
@@ -159,20 +199,22 @@ async fn external_signup_and_links(pool: PgPool) {
     ));
     assert!(accounts.has_identity(alice.id, ISSUER).await.unwrap());
     assert!(matches!(
-        accounts.verify_password("alice", PASSWORD).await,
+        accounts
+            .verify_password("alice@example.com", PASSWORD)
+            .await,
         Err(AccountError::BadCredentials)
     ));
     assert!(matches!(
         accounts
-            .sign_up_external("alice", ISSUER, "1", "Conflict", now)
+            .sign_up_external("alice+third@example.com", ISSUER, "1", "Conflict", now)
             .await,
         Err(AccountError::Conflict)
     ));
     let third = accounts
-        .sign_up_external("alice", ISSUER, "3", "Third", now)
+        .sign_up_external("alice+third@example.com", ISSUER, "3", "Third", now)
         .await
         .unwrap();
-    assert_eq!(third.username, "alice-3");
+    assert_eq!(third.email, "alice+third@example.com");
     assert!(
         accounts
             .user_by_identity(ISSUER, "unknown")
@@ -187,7 +229,7 @@ async fn set_password_and_unlink(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let now = Utc::now();
     let user = accounts
-        .sign_up_external("Alice", ISSUER, "1", "First", now)
+        .sign_up_external("Alice@example.com", ISSUER, "1", "First", now)
         .await
         .unwrap();
     accounts
@@ -203,7 +245,7 @@ async fn set_password_and_unlink(pool: PgPool) {
         .await
         .unwrap();
     let updated = accounts
-        .verify_password("alice", "new-password")
+        .verify_password("alice@example.com", "new-password")
         .await
         .unwrap();
     assert!(updated.has_password);
@@ -216,11 +258,11 @@ async fn workspaces_sites_and_directory(pool: PgPool) {
     let accounts = Accounts::new(pool.clone());
     let now = Utc::now();
     let alice = accounts
-        .sign_up_external("alice", ISSUER, "1", "First", now)
+        .sign_up_external("alice@example.com", ISSUER, "1", "First", now)
         .await
         .unwrap();
     let bob = accounts
-        .sign_up_external("bobby", ISSUER, "2", "Second", now)
+        .sign_up_external("bobby@example.com", ISSUER, "2", "Second", now)
         .await
         .unwrap();
     let first = accounts.workspaces(alice.id).await.unwrap().remove(0);
@@ -265,7 +307,7 @@ async fn workspaces_sites_and_directory(pool: PgPool) {
         Err(AccountError::NotFound)
     ));
     accounts
-        .add_member(alice.id, first.id, "BOBBY", Role::Member, now)
+        .add_member(alice.id, first.id, "BOBBY@example.com", Role::Member, now)
         .await
         .unwrap();
     assert!(matches!(
@@ -301,11 +343,11 @@ async fn membership_and_webhook(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let now = Utc::now();
     let alice = accounts
-        .sign_up_external("alice", ISSUER, "1", "First", now)
+        .sign_up_external("alice@example.com", ISSUER, "1", "First", now)
         .await
         .unwrap();
     let bob = accounts
-        .sign_up_external("bobby", ISSUER, "2", "Second", now)
+        .sign_up_external("bobby@example.com", ISSUER, "2", "Second", now)
         .await
         .unwrap();
     let id = accounts.workspaces(alice.id).await.unwrap()[0].id;
@@ -315,18 +357,20 @@ async fn membership_and_webhook(pool: PgPool) {
     ));
     assert!(matches!(
         accounts
-            .add_member(alice.id, id, "unknown", Role::Member, now)
+            .add_member(alice.id, id, "unknown@example.com", Role::Member, now)
             .await,
         Err(AccountError::NotFound)
     ));
     let member = accounts
-        .add_member(alice.id, id, "bobby", Role::Member, now)
+        .add_member(alice.id, id, "bobby@example.com", Role::Member, now)
         .await
         .unwrap();
+    assert_eq!(member.user_id, bob.id);
+    assert_eq!(member.email, bob.email);
     assert_eq!(accounts.members(bob.id, id).await.unwrap()[1], member);
     assert!(matches!(
         accounts
-            .add_member(alice.id, id, "bobby", Role::Member, now)
+            .add_member(alice.id, id, "bobby@example.com", Role::Member, now)
             .await,
         Err(AccountError::Conflict)
     ));
@@ -361,7 +405,7 @@ async fn membership_and_webhook(pool: PgPool) {
         Some(id)
     );
     accounts
-        .add_member(alice.id, id, "bobby", Role::Owner, now)
+        .add_member(alice.id, id, "bobby@example.com", Role::Owner, now)
         .await
         .unwrap();
     let (a, b) = tokio::join!(
