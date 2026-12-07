@@ -5,4 +5,4 @@ mod repository;
 
 pub use hash::IdentifierHasher;
 pub use normalize::{IdentifierKind, normalize_email, normalize_phone};
-pub use repository::{Identity, IdentityError, Resolution, REHYDRATE_DAYS};
+pub use repository::{Identity, IdentityError, REHYDRATE_DAYS, Resolution};
