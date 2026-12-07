@@ -1,44 +1,39 @@
-import { readFileSync } from "node:fs"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { defineConfig } from "vitest/config"
 import type { Connect, Plugin } from "vite"
 import react, { reactCompilerPreset } from "@vitejs/plugin-react"
 import babel from "@rolldown/plugin-babel"
+import { createMock } from "./mock/api"
 
 // Local xtrackr server (SERVER__ADDRESS in the README).
 const server = "http://127.0.0.1:3000"
 
-// Mock mode (`bun run mock`): answers /api/* from fixtures/ so the UI runs without the server.
-// The token "dev" logs in; any other token gets 401.
+// Mock mode (`bun run mock`): answers /api/* from fixtures/ (mock/api.ts) so the UI runs without the server.
+// Sign in as dev / dev.
 function mockApi(): Plugin {
-  let authed = false
-  const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url))
+  const mock = createMock()
   const handle: Connect.NextHandleFunction = (req: IncomingMessage, res: ServerResponse) => {
-    const path = (req.url ?? "").split("?")[0]
-    const send = (status: number, body?: Buffer) => {
-      res.statusCode = status
-      if (body) res.setHeader("Content-Type", "application/json")
-      res.end(body)
-    }
-    if (req.method === "POST" && path === "/login") {
-      let body = ""
-      req.on("data", (c) => (body += c))
-      req.on("end", () => {
-        authed = JSON.parse(body || "{}").token === "dev"
-        send(authed ? 204 : 401)
-      })
-      return
-    }
-    if (req.method === "POST" && path === "/logout") return (authed = false), send(204)
-    if (!authed) return send(401)
-    if (path === "/sites") return send(200, fixture("sites"))
-    if (path === "/report") return send(200, fixture("report"))
-    send(404)
+    let body = ""
+    req.on("data", (c) => (body += c))
+    req.on("end", () => {
+      const reply = mock(req.method ?? "GET", "/api" + (req.url ?? ""), body ? JSON.parse(body) : {})
+      res.statusCode = reply.status
+      if (reply.body !== undefined) res.setHeader("Content-Type", "application/json")
+      res.end(reply.body === undefined ? undefined : JSON.stringify(reply.body))
+    })
+  }
+  // Client routes: any /dashboard/* path gets index.html, as the server does.
+  const spa: Connect.NextHandleFunction = (req, _res, next) => {
+    if (req.url?.startsWith("/dashboard/") && !/\.\w+(\?|$)/.test(req.url)) req.url = "/dashboard/"
+    next()
   }
   return {
     name: "mock-api",
     configureServer: (s) => void s.middlewares.use("/api", handle),
-    configurePreviewServer: (s) => void s.middlewares.use("/api", handle),
+    configurePreviewServer: (s) => {
+      s.middlewares.use("/api", handle)
+      s.middlewares.use(spa)
+    },
   }
 }
 
