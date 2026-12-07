@@ -7,25 +7,25 @@ Errors: `{"error":"<short sentence>"}` with 400, 401 (not signed in), 403, 404 o
 
 ## Public
 - `GET /api/config` -> `{"signup":bool,"oidc":null|{"label":"Microapps ID","start":"/auth/oidc/start"}}`
-- `POST /api/auth/signup` `{"username","password","workspace"}` -> 204 + cookie. 403 when signup is closed.
-- `POST /api/auth/login` `{"username","password"}` -> 204 + cookie, or 401 `{"error":"Wrong username or password"}`.
+- `POST /api/auth/signup` `{"email","password","workspace"}` -> 204 + cookie. 403 when signup is closed.
+- `POST /api/auth/login` `{"email","password"}` -> 204 + cookie, or 401 `{"error":"Wrong email or password"}`. Emails are compared trimmed and lower-cased.
 - `POST /api/auth/logout` -> 204, clears the cookie and ends the session.
 
 ## OIDC sign-in (only when the server is built with the `oidc` feature and XTRACKR_OIDC_* is set)
 - `GET /auth/oidc/start` -> 302 to the provider; sets the short-lived `xt_oidc` flow cookie. `?link=1` links the provider account to the signed-in user instead of signing in.
 - `GET /auth/oidc/callback?code&state` -> 302 to `/dashboard/` (signed in), or to `/dashboard/?error=<code>` where code is
   `not_linked` (no xtrackr account for this provider account and signup is closed), `already_linked`, `email_unverified`, `failed`.
-  An unknown provider account creates a user and workspace only when signup is open and the email is verified.
+  Matching order: the linked subject; else an existing user with the same verified email (the subject is then linked to that user); else, when signup is open and the email is verified, a new user and workspace. An unverified email never links or creates an account (`email_unverified`).
 
 ## Signed in
-- `GET /api/me` -> `{"user":{"id","username","has_password"},"oidc_linked":bool,"workspaces":[{"id","name","role":"owner"|"member","sites":["example.com"],"webhook":bool}]}`
+- `GET /api/me` -> `{"user":{"id","email","has_password"},"oidc_linked":bool,"workspaces":[{"id","name","role":"owner"|"member","sites":["example.com"],"webhook":bool}]}`
 - `POST /api/me/password` `{"current":"..."|null,"new":"..."}` -> 204 (current required when the user has a password)
 - `DELETE /api/me/oidc` -> 204 (403 when the user has no password)
 - `POST /api/workspaces` `{"name"}` -> 201 workspace
 - `POST /api/workspaces/{id}/sites` `{"host"}` -> 201 `{"host"}` (owner; 409 if the host is taken)
 - `DELETE /api/workspaces/{id}/sites/{host}` -> 204 (owner; stored events stay)
-- `GET /api/workspaces/{id}/members` -> `[{"user_id","username","role"}]`
-- `POST /api/workspaces/{id}/members` `{"username","role"}` -> 201 member (owner; 404 if no such user)
+- `GET /api/workspaces/{id}/members` -> `[{"user_id","email","role"}]`
+- `POST /api/workspaces/{id}/members` `{"email","role"}` -> 201 member (owner; 404 if no user has that email)
 - `DELETE /api/workspaces/{id}/members/{user_id}` -> 204 (owner, or yourself; never the last owner)
 - `POST /api/workspaces/{id}/webhook` -> 200 `{"token":"..."}` (owner; shown once; replaces the previous token)
 - `GET /api/report?site=example.com&from=2026-12-01&to=2026-12-08` (UTC dates, `to` exclusive, 1 to 400 days; the site must belong to one of the user's workspaces):
@@ -43,4 +43,4 @@ Errors: `{"error":"<short sentence>"}` with 400, 401 (not signed in), 403, 404 o
 `POST /webhook/order` with `Authorization: Bearer <workspace webhook token>`; body as in protocol.md. The site must belong to that workspace.
 
 ## CLI
-`xtrackr user add --username NAME --workspace "Name" [--site example.com]` reads the password from stdin and creates the user, a workspace they own and optionally a site. For bootstrapping when signup is closed.
+`xtrackr user add --email you@example.com --workspace "Name" [--site example.com]` reads the password from stdin and creates the user, a workspace they own and optionally a site. For bootstrapping when signup is closed.
