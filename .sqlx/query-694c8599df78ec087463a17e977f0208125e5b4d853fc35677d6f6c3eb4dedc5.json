@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SHOW full_page_writes",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "full_page_writes",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "694c8599df78ec087463a17e977f0208125e5b4d853fc35677d6f6c3eb4dedc5"
+}

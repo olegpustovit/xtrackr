@@ -11,7 +11,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Config, Duration, Instant, Measurement, event_id, process};
+use super::{Config, Duration, Instant, Measurement, event_id, process, report};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_HEADERS: usize = 8 * 1024;
@@ -193,8 +193,15 @@ async fn produce(
     Ok(samples)
 }
 
-pub(super) async fn run(config: &Config<'_>) -> Result<(Measurement, Option<serde_json::Value>)> {
+pub(super) async fn run(
+    config: &Config<'_>,
+    pool: &sqlx::PgPool,
+) -> Result<(Measurement, Option<serde_json::Value>)> {
     let target = target(config.url.context("missing HTTP --url")?)?;
+    ensure!(
+        matches!(target.host(), Some("127.0.0.1" | "[::1]" | "localhost")),
+        "HTTP benchmark requires a loopback server"
+    );
     let mut clients = Vec::new();
     for range in config.ranges(config.per_request) {
         let samples = Vec::with_capacity(range.len().div_ceil(config.per_request));
@@ -220,6 +227,17 @@ pub(super) async fn run(config: &Config<'_>) -> Result<(Measurement, Option<serd
     while let Some(worker) = workers.join_next().await {
         samples.extend(worker??);
     }
+    let committed = timeout(TIMEOUT, async {
+        loop {
+            let count = report::committed(pool, config).await?;
+            if count as usize == config.events {
+                break Ok::<_, anyhow::Error>(count);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .context("not all HTTP events committed within 30 seconds after responses")??;
     let elapsed = start.elapsed();
     let after = process::current()?;
     let server = if let Some((pid, (started, before))) = config.server_pid.zip(server_before) {
@@ -235,6 +253,7 @@ pub(super) async fn run(config: &Config<'_>) -> Result<(Measurement, Option<serd
     Ok((
         Measurement {
             elapsed,
+            committed,
             samples,
             before,
             after,

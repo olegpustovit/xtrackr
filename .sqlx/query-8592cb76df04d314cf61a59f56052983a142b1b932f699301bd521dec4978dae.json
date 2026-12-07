@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SHOW wal_sync_method",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "wal_sync_method",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8592cb76df04d314cf61a59f56052983a142b1b932f699301bd521dec4978dae"
+}
