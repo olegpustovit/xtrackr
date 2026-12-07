@@ -7,7 +7,7 @@ mod world;
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,14 +24,14 @@ use xtrackr_core::components::{
 
 use arms::{Action, Hosts};
 use config::{Arm, Cell, PurchaseUnit, SweepConfig};
-use score::{Observed, Seen, Tally, TruthEvent, TruthPurchase};
-use world::{Grouper, Session, SplitMix64, World};
+use score::{Observed, Outcome, RecordedOrder, Seen, Tally, TruthEvent, TruthPurchase};
+use world::{Collisions, Consent, Grouper, Session, SplitMix64, World};
 
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
 /// Sessions per scoring batch: bounds memory and database round trips.
 const BATCH_SESSIONS: u64 = 1024;
 const USAGE: &str =
-    "xtrackr replay run --database-url URL --config FILE --input FILE --out DIR [--limit N]
+    "xtrackr replay run --database-url URL --config FILE --input FILE --out DIR [--limit N] [--one-at-a-time | --central-only]
 xtrackr replay sample --input FILE|- --out FILE --seed N --per-million N --sessions N";
 
 pub async fn run(args: &[String]) -> Result<()> {
@@ -58,6 +58,10 @@ fn flags(args: &[String]) -> Result<HashMap<String, String>> {
         let name = flag
             .strip_prefix("--")
             .with_context(|| format!("unexpected argument {flag}; {USAGE}"))?;
+        if matches!(name, "one-at-a-time" | "central-only") {
+            flags.insert(name.to_owned(), String::new());
+            continue;
+        }
         let value = args
             .next()
             .with_context(|| format!("missing value for {flag}"))?;
@@ -197,20 +201,31 @@ struct WorldCounts {
     forwarded_link_users: u64,
     refusing_purchases: u64,
     adblock_purchases: u64,
+    cross_device_users: u64,
+    switchable_users: u64,
+    cross_device_purchases: u64,
+    no_action_purchases: u64,
+    candidates: [u64; 5],
 }
 
 #[derive(Default)]
 struct ArmCounts {
     windows: Vec<Tally>,
+    purchase_windows: Vec<Tally>,
     observed_purchases: u64,
+    recorded_with_correct_fields: u64,
     order_rows: i64,
     consent_identity_rows: u64,
 }
+
+type Snapshots = HashMap<Arm, Vec<Vec<(Outcome, bool)>>>;
 
 struct GroupTruth {
     events: Vec<TruthEvent>,
     purchases: Vec<TruthPurchase>,
     refused_events: Vec<Uuid>,
+    consent: Vec<Consent>,
+    snapshots: Snapshots,
 }
 
 async fn sweep(flags: &HashMap<String, String>) -> Result<()> {
@@ -237,14 +252,23 @@ async fn sweep(flags: &HashMap<String, String>) -> Result<()> {
     let hasher = IdentifierHasher::new(b"xtrackr-replay-synthetic-v1");
     let result = async {
         let runner = Runner::new(&pool, &tracker, &cancel, hasher).await?;
-        let cells = config.cells();
+        let cells = match (
+            flags.contains_key("one-at-a-time"),
+            flags.contains_key("central-only"),
+        ) {
+            (true, false) => config.one_at_a_time(),
+            (false, true) => vec![config.central()],
+            (false, false) => config.cells(),
+            (true, true) => bail!("choose one sweep mode"),
+        };
+        let mut paired = BufWriter::new(File::create(out.join("paired.jsonl"))?);
         let mut csv = header(&config, &cells);
         let mut results = Vec::new();
         for (index, cell) in cells.iter().enumerate() {
             for &seed in &config.seeds {
                 let start = Instant::now();
                 let (counts, arms) = runner
-                    .replay(&config, cell, seed, &input, limit)
+                    .replay(&config, cell, seed, &input, limit, (&mut paired, index))
                     .await
                     .with_context(|| format!("cell {index}, seed {seed}"))?;
                 let wall = start.elapsed().as_secs_f64();
@@ -257,9 +281,10 @@ async fn sweep(flags: &HashMap<String, String>) -> Result<()> {
                     "cell {index} seed {seed}: {} sessions, {} events, {wall:.1} s",
                     counts.sessions, counts.events
                 );
-                results.push((index, arms));
+                results.push((index, counts, arms));
             }
         }
+        paired.flush()?;
         let summary = summary(&config, &cells, &results);
         std::fs::write(out.join("results.csv"), csv)?;
         std::fs::write(out.join("summary.md"), &summary)?;
@@ -328,6 +353,7 @@ async fn prepare(pool: &PgPool) -> Result<(PgConnection, HashMap<Arm, i64>)> {
 }
 
 impl Runner {
+    #[allow(clippy::too_many_arguments)]
     async fn replay(
         &self,
         config: &SweepConfig,
@@ -335,7 +361,9 @@ impl Runner {
         seed: u64,
         input: &Path,
         limit: Option<u64>,
+        output: (&mut impl Write, usize),
     ) -> Result<(WorldCounts, Vec<ArmCounts>)> {
+        let (writer, cell_index) = output;
         let server = &self.server;
         self.flush().await?;
         sqlx::query(
@@ -349,8 +377,13 @@ impl Runner {
         let mut arms: Vec<ArmCounts> = config
             .arms
             .iter()
-            .map(|_| ArmCounts {
+            .map(|arm| ArmCounts {
                 windows: vec![Tally::default(); config.windows_days.len()],
+                purchase_windows: if arm.fpta() {
+                    vec![Tally::default(); config.windows_days.len()]
+                } else {
+                    Vec::new()
+                },
                 ..ArmCounts::default()
             })
             .collect();
@@ -361,13 +394,18 @@ impl Runner {
         let mut batch = Vec::new();
         let mut batch_sessions = 0;
         let mut running = tokio::task::JoinSet::new();
+        let windows: Vec<_> = config
+            .windows_days
+            .iter()
+            .map(|days| days.map(|days| i64::from(days) * 86_400_000))
+            .collect();
         let replayed = async {
             loop {
                 let next = receive.recv().await;
                 let done = next.is_none();
                 let group = match next {
                     Some(session) => grouper.push(session, losses),
-                    None => std::mem::replace(&mut grouper, Grouper::new(seed)).finish(),
+                    None => grouper.finish(),
                 };
                 if let Some(members) = group {
                     batch_sessions += members.len() as u64;
@@ -378,31 +416,42 @@ impl Runner {
                         config.purchase_unit,
                         config.ts_unit,
                     )?;
-                    batch.push(truth(&world, &mut counts));
+                    let mut group = truth(&world, &mut counts);
                     if running.len() >= CONCURRENT_GROUPS
                         && let Some(joined) = running.join_next().await
                     {
-                        joined.context("join replay group")??;
+                        batch.push(joined.context("join replay group")??);
                     }
                     let mut server = server.clone();
                     server.ingest =
                         self.ingests[counts.groups as usize % self.ingests.len()].clone();
                     let (arm_list, losses) = (config.arms.clone(), losses.clone());
+                    let windows = windows.clone();
                     running.spawn(async move {
                         for arm in arm_list {
-                            server
-                                .apply(arm, arms::project(arm, &world, &losses, seed))
+                            let snapshots = server
+                                .apply(
+                                    arm,
+                                    arms::project(arm, &world, &losses, seed),
+                                    &group,
+                                    &windows,
+                                )
                                 .await?;
+                            if arm.fpta() {
+                                group.snapshots.insert(arm, snapshots);
+                            }
                         }
-                        Ok::<(), anyhow::Error>(())
+                        Ok::<_, anyhow::Error>(group)
                     });
                 }
-                if batch_sessions >= BATCH_SESSIONS || (done && !batch.is_empty()) {
+                if batch_sessions >= BATCH_SESSIONS || (done && batch_sessions != 0) {
                     while let Some(joined) = running.join_next().await {
-                        joined.context("join replay group")??;
+                        batch.push(joined.context("join replay group")??);
                     }
                     self.flush().await?;
-                    server.score(config, &mut batch, &mut arms).await?;
+                    server
+                        .score(config, &mut batch, &mut arms, (writer, cell_index, seed))
+                        .await?;
                     batch_sessions = 0;
                 }
                 if done {
@@ -416,6 +465,7 @@ impl Runner {
         let read = reader.await.context("join replay input reader")?;
         replayed?;
         counts.sessions = read?;
+        counts.candidates = grouper.candidates;
         for (arm, arm_counts) in config.arms.iter().zip(&mut arms) {
             arm_counts.order_rows = sqlx::query_scalar!(
                 r#"SELECT count(*) AS "count!" FROM orders WHERE site = $1"#,
@@ -429,7 +479,14 @@ impl Runner {
 }
 
 impl Server {
-    async fn apply(&self, arm: Arm, actions: Vec<Action>) -> Result<()> {
+    async fn apply(
+        &self,
+        arm: Arm,
+        actions: Vec<Action>,
+        group: &GroupTruth,
+        windows: &[Option<i64>],
+    ) -> Result<Vec<Vec<(Outcome, bool)>>> {
+        let mut snapshots = Vec::new();
         let tenant = self.tenants[&arm];
         let identity = if arm == Arm::FptaNoRetro {
             &self.no_retro
@@ -439,6 +496,25 @@ impl Server {
         for action in actions {
             match action {
                 Action::Event(event) => self.ingest.submit(event).await?,
+                Action::Snapshot(index) => {
+                    self.ingest.flush().await?;
+                    let purchase = &group.purchases[index];
+                    let ids: Vec<_> = group
+                        .events
+                        .iter()
+                        .take_while(|event| event.ts < purchase.ts)
+                        .map(|event| arms::client_id(arm, event.client_id))
+                        .collect();
+                    let observed = self
+                        .observe(arm, &ids, std::slice::from_ref(&purchase.order_id))
+                        .await?;
+                    snapshots.push(
+                        windows
+                            .iter()
+                            .map(|&window| score::score(&group.events, purchase, &observed, window))
+                            .collect(),
+                    );
+                }
                 Action::Identify {
                     browsers,
                     identifiers,
@@ -467,7 +543,53 @@ impl Server {
                 }
             }
         }
-        Ok(())
+        Ok(snapshots)
+    }
+
+    async fn observe(
+        &self,
+        arm: Arm,
+        client_ids: &[Uuid],
+        order_ids: &[String],
+    ) -> Result<Observed> {
+        let mut observed = Observed::default();
+        for row in sqlx::query!(
+            "SELECT client_id, browser_id, customer_id FROM events WHERE client_id = ANY($1)",
+            client_ids,
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            observed.events.insert(
+                arms::client_id(arm, row.client_id),
+                Seen {
+                    browser: row.browser_id,
+                    customer: row.customer_id,
+                },
+            );
+        }
+        for row in sqlx::query!(
+                "SELECT order_id, browser_id, customer_id, first_seen, value_cents, currency FROM orders WHERE site = $1 AND order_id = ANY($2)",
+                Hosts::of(arm).store,
+                order_ids,
+            )
+            .fetch_all(&self.pool)
+            .await?
+            {
+                observed.orders.insert(
+                    row.order_id,
+                    RecordedOrder {
+                        identity: Seen {
+                            browser: row.browser_id,
+                            customer: row.customer_id,
+                        },
+                        ts: row.first_seen.timestamp_millis(),
+                        value_cents: row.value_cents,
+                        currency: row.currency,
+                    },
+                );
+            }
+        Ok(observed)
     }
 
     async fn score(
@@ -475,7 +597,9 @@ impl Server {
         config: &SweepConfig,
         batch: &mut Vec<GroupTruth>,
         arms: &mut [ArmCounts],
+        output: (&mut impl Write, usize, u64),
     ) -> Result<()> {
+        let (writer, cell, seed) = output;
         let windows: Vec<Option<i64>> = config
             .windows_days
             .iter()
@@ -492,47 +616,37 @@ impl Server {
                 .flat_map(|group| &group.purchases)
                 .map(|purchase| purchase.order_id.clone())
                 .collect();
-            let mut observed = Observed::default();
-            for row in sqlx::query!(
-                "SELECT client_id, browser_id, customer_id FROM events WHERE client_id = ANY($1)",
-                &client_ids,
-            )
-            .fetch_all(&self.pool)
-            .await?
-            {
-                observed.events.insert(
-                    arms::client_id(arm, row.client_id),
-                    Seen {
-                        browser: row.browser_id,
-                        customer: row.customer_id,
-                    },
-                );
-            }
-            for row in sqlx::query!(
-                "SELECT order_id, browser_id, customer_id FROM orders WHERE site = $1 AND order_id = ANY($2)",
-                Hosts::of(arm).store,
-                &order_ids,
-            )
-            .fetch_all(&self.pool)
-            .await?
-            {
-                observed.orders.insert(
-                    row.order_id,
-                    Seen {
-                        browser: row.browser_id,
-                        customer: row.customer_id,
-                    },
-                );
-            }
+            let observed = self.observe(arm, &client_ids, &order_ids).await?;
             for group in batch.iter() {
-                for purchase in &group.purchases {
+                for (index, purchase) in group.purchases.iter().enumerate() {
                     let row = observed.orders.get(&purchase.order_id);
                     counts.observed_purchases += u64::from(row.is_some());
-                    counts.consent_identity_rows +=
-                        u64::from(!purchase.consent && row.is_some_and(|seen| seen.identified()));
-                    for (tally, window) in counts.windows.iter_mut().zip(&windows) {
-                        let outcome = score::score(&group.events, purchase, &observed, *window);
-                        tally.add(purchase, &outcome);
+                    counts.recorded_with_correct_fields +=
+                        u64::from(row.is_some_and(|row| row.fields_correct(purchase)));
+                    counts.consent_identity_rows += u64::from(
+                        !purchase.consent && row.is_some_and(|row| row.identity.identified()),
+                    );
+                    for (i, (tally, window)) in counts.windows.iter_mut().zip(&windows).enumerate()
+                    {
+                        let (outcome, attributed) =
+                            score::score(&group.events, purchase, &observed, *window);
+                        tally.add(purchase, &outcome, attributed);
+                        let at_purchase = group
+                            .snapshots
+                            .get(&arm)
+                            .map(|snapshots| &snapshots[index][i]);
+                        if let Some((outcome, attributed)) = at_purchase {
+                            counts.purchase_windows[i].add(purchase, outcome, *attributed);
+                        }
+                        serde_json::to_writer(
+                            &mut *writer,
+                            &serde_json::json!({
+                                "cell": cell, "seed": seed, "user": purchase.user, "order_id": purchase.order_id,
+                                "arm": arm.name(), "window_days": config.windows_days[i], "consent": group.consent[index],
+                                "adblock": purchase.adblock, "end": outcome, "at_purchase": at_purchase.map(|pair| &pair.0),
+                            }),
+                        )?;
+                        writer.write_all(b"\n")?;
                     }
                 }
                 counts.consent_identity_rows += group
@@ -559,6 +673,8 @@ fn truth(world: &World, counts: &mut WorldCounts) -> GroupTruth {
     counts.item_purchases += world.item_purchases;
     counts.generated_orders += world.generated_orders;
     for user in &world.users {
+        counts.cross_device_users += u64::from(user.cross_device);
+        counts.switchable_users += u64::from(user.switchable);
         let c = user.collisions;
         counts.shared_device_users += u64::from(c.device);
         counts.shared_email_users += u64::from(c.email);
@@ -570,7 +686,15 @@ fn truth(world: &World, counts: &mut WorldCounts) -> GroupTruth {
         events: Vec::with_capacity(world.steps.len()),
         purchases: Vec::new(),
         refused_events: Vec::new(),
+        consent: Vec::new(),
+        snapshots: HashMap::new(),
     };
+    let mut owner_exposure = [false; 5];
+    for user in &world.users {
+        for (exposed, flag) in owner_exposure.iter_mut().zip(user.collisions.flags()) {
+            *exposed |= flag;
+        }
+    }
     for step in &world.steps {
         let user = &world.users[step.user];
         let ts = step.ts.timestamp_millis();
@@ -579,17 +703,25 @@ fn truth(world: &World, counts: &mut WorldCounts) -> GroupTruth {
             user: user.session,
             ts,
         });
-        if !user.consent {
+        if user.consent != Consent::Granted {
             truth.refused_events.push(step.client_id);
         }
         if let Some(purchase) = &step.purchase {
-            counts.refusing_purchases += u64::from(!user.consent);
+            counts.refusing_purchases += u64::from(user.consent == Consent::Refused);
+            counts.no_action_purchases += u64::from(user.consent == Consent::NoAction);
+            counts.cross_device_purchases += u64::from(purchase.cross_device);
+            truth.consent.push(user.consent);
             counts.adblock_purchases += u64::from(user.adblock);
             truth.purchases.push(TruthPurchase {
                 order_id: purchase.order_id.clone(),
                 user: user.session,
                 ts,
-                consent: user.consent,
+                consent: user.consent == Consent::Granted,
+                exposure: if step.user == 0 {
+                    owner_exposure
+                } else {
+                    user.collisions.flags()
+                },
                 adblock: user.adblock,
             });
         }
@@ -601,7 +733,7 @@ fn window_label(days: Option<u32>) -> String {
     days.map_or_else(|| "all".to_owned(), |days| format!("{days}d"))
 }
 
-const WORLD_COLUMNS: [&str; 12] = [
+const WORLD_COLUMNS: [&str; 16] = [
     "sessions",
     "groups",
     "events",
@@ -614,6 +746,10 @@ const WORLD_COLUMNS: [&str; 12] = [
     "forwarded_link_users",
     "refusing_purchases",
     "adblock_purchases",
+    "cross_device_users",
+    "switchable_users",
+    "cross_device_purchases",
+    "no_action_purchases",
 ];
 
 fn header(config: &SweepConfig, cells: &[Cell]) -> String {
@@ -622,9 +758,11 @@ fn header(config: &SweepConfig, cells: &[Cell]) -> String {
         .to_vec();
     columns.extend(cells[0].values.keys().cloned());
     columns.extend(WORLD_COLUMNS.map(String::from));
+    columns.extend(Collisions::NAMES.map(|name| format!("{name}_candidate_pairs")));
     columns.extend(
         [
             "observed_purchases",
+            "recorded_with_correct_fields",
             "order_rows",
             "consent_identity_rows",
             "wall_seconds",
@@ -633,7 +771,17 @@ fn header(config: &SweepConfig, cells: &[Cell]) -> String {
     );
     for days in &config.windows_days {
         let label = window_label(*days);
-        columns.extend(Tally::COLUMNS.iter().map(|name| format!("{name}_{label}")));
+        for phase in ["", "at_purchase_"] {
+            columns.extend(
+                Tally::COLUMNS
+                    .iter()
+                    .map(|name| format!("{phase}{name}_{label}")),
+            );
+            for collision in Collisions::NAMES {
+                columns.push(format!("{phase}{collision}_exposed_{label}"));
+                columns.push(format!("{phase}{collision}_wrong_{label}"));
+            }
+        }
     }
     columns.join(",") + "\n"
 }
@@ -674,44 +822,93 @@ fn row(
             counts.forwarded_link_users,
             counts.refusing_purchases,
             counts.adblock_purchases,
+            counts.cross_device_users,
+            counts.switchable_users,
+            counts.cross_device_purchases,
+            counts.no_action_purchases,
+        ]
+        .map(|value| value.to_string()),
+    );
+    fields.extend(counts.candidates.map(|value| value.to_string()));
+    fields.extend(
+        [
             arm_counts.observed_purchases,
+            arm_counts.recorded_with_correct_fields,
         ]
         .map(|value| value.to_string()),
     );
     fields.push(arm_counts.order_rows.to_string());
     fields.push(arm_counts.consent_identity_rows.to_string());
     fields.push(format!("{wall:.3}"));
-    for tally in &arm_counts.windows {
-        fields.extend(tally.values().map(|value| value.to_string()));
+    for (index, tally) in arm_counts.windows.iter().enumerate() {
+        for tally in [Some(tally), arm_counts.purchase_windows.get(index)] {
+            if let Some(tally) = tally {
+                fields.extend(tally.values().map(|value| value.to_string()));
+                for (&exposed, &wrong) in tally.exposed.iter().zip(&tally.exposed_wrong) {
+                    fields.extend([exposed.to_string(), wrong.to_string()]);
+                }
+            } else {
+                fields.extend(std::iter::repeat_n(
+                    String::new(),
+                    Tally::COLUMNS.len() + 2 * Collisions::NAMES.len(),
+                ));
+            }
+        }
     }
     fields.join(",") + "\n"
 }
 
 /// Per cell, arm and window: shares of eligible purchases across seeds (mean, min, max).
-fn summary(config: &SweepConfig, cells: &[Cell], results: &[(usize, Vec<ArmCounts>)]) -> String {
+fn summary(
+    config: &SweepConfig,
+    cells: &[Cell],
+    results: &[(usize, WorldCounts, Vec<ArmCounts>)],
+) -> String {
     let swept = config.swept();
     let mut text = format!(
-        "# Replay summary\n\nSeeds: {:?}. Purchase unit: {}. Eligible and no prior are means per run. Shares are of eligible purchases, mean over seeds with [min, max]. Consent violations and ad-blocker counts are sums over seeds.\n\n",
+        "# Replay summary\n\nSeeds: {:?}. Purchase unit: {}. Item purchases, generated orders and coverage counts are means per run. Correct, wrong and unlinked are shares of eligible purchases, mean over seeds with [min, max]. Ad-blocker fractions and consent violations use totals across seeds.\n\n",
         config.seeds,
         match config.purchase_unit {
             PurchaseUnit::Item => "ordered item",
             PurchaseUnit::Order => "generated order",
         }
     );
-    text.push_str("| cell | swept | arm | window | eligible | no prior | correct | wrong | unlinked | consent violations | adblock correct/eligible |\n");
-    text.push_str("|---|---|---|---|---:|---:|---|---|---|---:|---:|\n");
+    for index in 0..cells.len() {
+        let worlds: Vec<_> = results
+            .iter()
+            .filter(|(cell, _, _)| *cell == index)
+            .map(|(_, world, _)| world)
+            .collect();
+        let runs = worlds.len() as f64;
+        let items = worlds.iter().map(|world| world.item_purchases).sum::<u64>() as f64 / runs;
+        let orders = worlds
+            .iter()
+            .map(|world| world.generated_orders)
+            .sum::<u64>() as f64
+            / runs;
+        text.push_str(&format!(
+            "Cell {index} averages {items:.1} item purchases and {orders:.1} generated orders.\n\n"
+        ));
+    }
+    text.push_str("| cell | swept | arm | window | eligible | no prior | correct | wrong | unlinked | recorded | recorded with attribution | recorded with correct fields | consent violations | adblock correct/eligible | adblock eligible/all eligible |\n");
+    text.push_str("|---|---|---|---|---:|---:|---|---|---|---:|---:|---:|---:|---:|---:|\n");
     for (index, cell) in cells.iter().enumerate() {
         let label: Vec<String> = swept
             .iter()
             .map(|name| format!("{name}={}", cell.values[*name]))
             .collect();
         for (position, arm) in config.arms.iter().enumerate() {
+            let arm_runs: Vec<_> = results
+                .iter()
+                .filter(|(cell, _, _)| *cell == index)
+                .map(|(_, _, arms)| &arms[position])
+                .collect();
+            let mean = |part: fn(&ArmCounts) -> u64| {
+                arm_runs.iter().map(|arm| part(arm)).sum::<u64>() as f64 / arm_runs.len() as f64
+            };
             for (window, days) in config.windows_days.iter().enumerate() {
-                let tallies: Vec<&Tally> = results
-                    .iter()
-                    .filter(|(cell, _)| *cell == index)
-                    .map(|(_, arms)| &arms[position].windows[window])
-                    .collect();
+                let tallies: Vec<&Tally> =
+                    arm_runs.iter().map(|arm| &arm.windows[window]).collect();
                 let share = |part: fn(&Tally) -> u64| {
                     let shares: Vec<f64> = tallies
                         .iter()
@@ -729,7 +926,7 @@ fn summary(config: &SweepConfig, cells: &[Cell], results: &[(usize, Vec<ArmCount
                 let sum = |part: fn(&Tally) -> u64| tallies.iter().map(|t| part(t)).sum::<u64>();
                 let runs = tallies.len().max(1) as f64;
                 text.push_str(&format!(
-                    "| {index} | {} | {} | {} | {:.1} | {:.1} | {} | {} | {} | {} | {}/{} |\n",
+                    "| {index} | {} | {} | {} | {:.1} | {:.1} | {} | {} | {} | {:.1} | {:.1} | {:.1} | {} | {}/{} | {}/{} |\n",
                     label.join(" "),
                     arm.name(),
                     window_label(*days),
@@ -738,9 +935,14 @@ fn summary(config: &SweepConfig, cells: &[Cell], results: &[(usize, Vec<ArmCount
                     share(|t| t.correct),
                     share(Tally::wrong),
                     share(|t| t.unlinked),
+                    mean(|arm| arm.observed_purchases),
+                    sum(|t| t.recorded_with_attribution) as f64 / runs,
+                    mean(|arm| arm.recorded_with_correct_fields),
                     sum(|t| t.consent_violation),
                     sum(|t| t.adblock_correct),
                     sum(|t| t.adblock_eligible),
+                    sum(|t| t.adblock_eligible),
+                    sum(|t| t.eligible),
                 ));
             }
         }
@@ -804,7 +1006,16 @@ mod tests {
         let runner = Runner::new(&pool, &tracker, &cancel, IdentifierHasher::new(b"test")).await?;
         let input =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/replay/sample.jsonl");
-        let (counts, arms) = runner.replay(&config, &cells[0], 1, &input, None).await?;
+        let (counts, arms) = runner
+            .replay(
+                &config,
+                &cells[0],
+                1,
+                &input,
+                None,
+                (&mut std::io::sink(), 0),
+            )
+            .await?;
         assert_eq!(counts.sessions, 20);
         assert!(counts.groups < 20);
         cancel.cancel();
@@ -817,7 +1028,7 @@ mod tests {
         let (config, arms) = replay_sample(pool, 1.0).await?;
         for (arm, counts) in config.arms.iter().zip(&arms) {
             assert_eq!(counts.consent_identity_rows, 0, "{arm:?}");
-            for tally in &counts.windows {
+            for tally in counts.windows.iter().chain(&counts.purchase_windows) {
                 assert_eq!(tally.consent_violation, 0, "{arm:?}");
                 assert_eq!(tally.correct + tally.wrong(), 0, "{arm:?}");
                 assert!(tally.eligible > 0);
@@ -836,7 +1047,17 @@ mod tests {
             .iter()
             .position(|arm| *arm == Arm::Fpta)
             .context("fpta arm")?;
-        let unbounded = &arms[fpta].windows[config.windows_days.len() - 1];
+        let all = config
+            .windows_days
+            .iter()
+            .position(Option::is_none)
+            .context("unbounded window")?;
+        let unbounded = &arms[fpta].windows[all];
+        assert_eq!(
+            arms[fpta].purchase_windows[all].eligible,
+            unbounded.eligible
+        );
+        assert!(arms[fpta].purchase_windows[all].correct > 0);
         assert!(unbounded.correct > 0);
         assert!(unbounded.wrong_other_user > 0);
         Ok(())

@@ -8,7 +8,7 @@ use xtrackr_core::components::identity::IdentifierKind;
 use xtrackr_core::components::order::{OrderReport, OrderSource};
 
 use super::config::{Arm, Losses};
-use super::world::{ARM_STREAM, Context, Kind, Site, SplitMix64, World};
+use super::world::{ARM_STREAM, Consent, Context, Kind, Link, Site, SplitMix64, World};
 
 const DAY_MS: f64 = 86_400_000.0;
 
@@ -16,6 +16,7 @@ const DAY_MS: f64 = 86_400_000.0;
 pub(super) enum Action {
     Event(Event),
     /// The identify call (`/i`) or a browser link merge.
+    Snapshot(usize),
     Identify {
         browsers: Vec<Uuid>,
         identifiers: Vec<(IdentifierKind, String)>,
@@ -48,13 +49,38 @@ pub(super) fn client_id(arm: Arm, world_id: Uuid) -> Uuid {
     Uuid::from_u128(world_id.as_u128() ^ (arm as u128 + 1))
 }
 
+fn live_id(
+    storage: &HashMap<(Context, Site), (Uuid, i64)>,
+    world: &World,
+    losses: &Losses,
+    fpta: bool,
+    key: (Context, Site),
+    now: i64,
+) -> Option<Uuid> {
+    let lifetime_days = match (fpta, world.safari(key.0)) {
+        (false, false) => f64::INFINITY,
+        (false, true) => losses.safari_script_storage_days,
+        (true, false) => losses.server_cookie_days,
+        (true, true) => losses
+            .safari_server_cookie_days
+            .min(losses.server_cookie_days),
+    };
+    storage
+        .get(&key)
+        .filter(|&&(_, set)| ((now - set) as f64) < lifetime_days * DAY_MS)
+        .map(|&(id, _)| id)
+}
+
 pub(super) fn project(arm: Arm, world: &World, losses: &Losses, seed: u64) -> Vec<Action> {
     let hosts = Hosts::of(arm);
     let fpta = arm.fpta();
     let mut new_ids = SplitMix64::keyed(seed, world.users[0].session, ARM_STREAM + arm as u64);
     // Stored browser ID and the time it was last set, per storage context and site.
     let mut storage: HashMap<(Context, Site), (Uuid, i64)> = HashMap::new();
+    let mut forwarded = None;
+    let mut in_app_tokens = HashMap::new();
     let mut actions = Vec::with_capacity(world.steps.len() * 2);
+    let mut purchase_index = 0;
     for step in &world.steps {
         let user = &world.users[step.user];
         let at = step.ts;
@@ -64,15 +90,6 @@ pub(super) fn project(arm: Arm, world: &World, losses: &Losses, seed: u64) -> Ve
         } else {
             !user.adblock
         };
-        let safari = world.safari(step.context);
-        let lifetime_days = match (fpta, safari) {
-            (false, false) => f64::INFINITY,
-            (false, true) => losses.safari_script_storage_days,
-            (true, false) => losses.server_cookie_days,
-            (true, true) => losses
-                .safari_server_cookie_days
-                .min(losses.server_cookie_days),
-        };
         let key = (step.context, step.site);
         let mut browser = None;
         let path = match step.site {
@@ -80,18 +97,33 @@ pub(super) fn project(arm: Arm, world: &World, losses: &Losses, seed: u64) -> Ve
             Site::Checkout => format!("/checkout/{}", step.aid),
         };
         if visible {
-            if user.consent {
-                let cookie = storage
-                    .get(&key)
-                    .filter(|&&(_, set)| ((now - set) as f64) < lifetime_days * DAY_MS)
-                    .map(|&(id, _)| id);
-                let link = step
-                    .link
-                    .filter(|_| fpta)
-                    .and_then(|source| storage.get(&source))
-                    .map(|&(id, _)| id);
+            if user.consent == Consent::Granted {
+                let cookie = live_id(&storage, world, losses, fpta, key, now);
+                let link = if fpta {
+                    match step.link {
+                        Some(Link::Forwarded) => forwarded,
+                        Some(Link::InApp(source)) => in_app_tokens.get(&source).copied(),
+                        Some(Link::Checkout(source)) => {
+                            live_id(&storage, world, losses, fpta, (source, Site::Store), now)
+                        }
+                        None => None,
+                    }
+                } else {
+                    None
+                };
                 let id = cookie.or(link).unwrap_or_else(|| new_ids.uuid());
                 storage.insert(key, (id, now));
+                if fpta && step.site == Site::Store {
+                    if matches!(step.context, Context::InApp { .. }) {
+                        in_app_tokens.insert(step.context, id);
+                    }
+                    if forwarded.is_none()
+                        && step.user == 0
+                        && step.context == Context::Device(user.device)
+                    {
+                        forwarded = Some(id);
+                    }
+                }
                 browser = Some(id);
                 actions.push(Action::Event(event(
                     arm,
@@ -134,7 +166,7 @@ pub(super) fn project(arm: Arm, world: &World, losses: &Losses, seed: u64) -> Ve
             continue;
         };
         let mut identifiers = Vec::new();
-        if fpta && user.consent {
+        if fpta && user.consent == Consent::Granted {
             if purchase.email {
                 identifiers.push((IdentifierKind::Email, user.email.clone()));
             }
@@ -184,6 +216,10 @@ pub(super) fn project(arm: Arm, world: &World, losses: &Losses, seed: u64) -> Ve
                 });
             }
         }
+        if fpta {
+            actions.push(Action::Snapshot(purchase_index));
+        }
+        purchase_index += 1;
     }
     actions
 }
@@ -196,7 +232,7 @@ fn event(
     browser: Option<Uuid>,
     path: String,
 ) -> Event {
-    let consent = world.users[step.user].consent;
+    let consent = world.users[step.user].consent == Consent::Granted;
     Event {
         client_id: client_id(arm, step.client_id),
         site: match step.site {
@@ -220,7 +256,7 @@ fn event(
         browser_family: match step.context {
             Context::InApp { .. } => BrowserFamily::InApp,
             context if world.safari(context) => BrowserFamily::Safari,
-            Context::Device(_) => BrowserFamily::Chrome,
+            Context::Device(_) | Context::SecondDevice(_) => BrowserFamily::Chrome,
         },
         order_id: step.purchase.as_ref().map(|p| p.order_id.clone()),
         value_cents: None,
@@ -241,6 +277,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, (events, collisions))| Member {
+                ordinal: index as u64,
                 session: Session {
                     session: index as i64 + 10,
                     events: events
@@ -269,6 +306,105 @@ mod tests {
         (8 * DAY, Kind::Clicks),
         (8 * DAY + 1, Kind::Orders),
     ];
+
+    #[test]
+    fn second_device_has_fresh_storage_and_uses_email_for_identity() {
+        let mut losses = losses();
+        losses.p_cross_device = 1.0;
+        losses.p_login = 1.0;
+        let events = [
+            (0, Kind::Clicks),
+            (DAY, Kind::Clicks),
+            (DAY + 1, Kind::Orders),
+        ];
+        let sessions = [(events.as_slice(), Collisions::default())];
+        let switched = world(&losses, &sessions);
+        assert!(switched.users[0].cross_device);
+        assert_ne!(switched.steps[0].visit, switched.steps[1].visit);
+        for arm in [Arm::Pixel, Arm::Conventional, Arm::Fpta, Arm::FptaNoRetro] {
+            let actions = project(arm, &switched, &losses, 3);
+            let ids = browsers(&actions);
+            assert_ne!(ids[0], ids[1]);
+            assert_eq!(ids[1], ids[2]);
+            let identified: Vec<_> = actions
+                .iter()
+                .filter_map(|action| match action {
+                    Action::Identify {
+                        browsers,
+                        identifiers,
+                        ..
+                    } => Some((browsers, identifiers)),
+                    _ => None,
+                })
+                .collect();
+            if arm.fpta() {
+                assert_eq!(identified[0].0.as_slice(), &[ids[0].unwrap()]);
+                assert_eq!(identified[1].0.as_slice(), &[ids[1].unwrap()]);
+                assert_eq!(identified[0].1, identified[1].1);
+            } else {
+                assert!(identified.is_empty());
+            }
+        }
+        losses.p_cross_device = 0.0;
+        let single = world(&losses, &sessions);
+        assert!(!single.users[0].cross_device);
+        assert_eq!(single.steps[0].context, single.steps[1].context);
+    }
+
+    #[test]
+    fn adblock_only_suppresses_client_actions_on_blocked_endpoints() {
+        let mut losses = losses();
+        losses.p_adblock = 1.0;
+        losses.p_login = 1.0;
+        for blocks_first_party in [false, true] {
+            losses.p_adblock_blocks_first_party = f64::from(blocks_first_party);
+            let blocked = world(&losses, &[(VISITS, Collisions::default())]);
+            for arm in [Arm::Pixel, Arm::Conventional, Arm::Fpta, Arm::FptaNoRetro] {
+                let actions = project(arm, &blocked, &losses, 3);
+                let visible = arm.fpta() && !blocks_first_party;
+                assert_eq!(
+                    browsers(&actions).len(),
+                    if visible { VISITS.len() } else { 0 }
+                );
+                assert_eq!(actions.iter().filter(|action| matches!(action, Action::Order { report, .. } if report.source == OrderSource::Pixel)).count(), usize::from(visible));
+                assert_eq!(actions.iter().filter(|action| matches!(action, Action::Order { report, .. } if report.source == OrderSource::Webhook)).count(), usize::from(arm != Arm::Pixel) * 2);
+                assert_eq!(
+                    actions
+                        .iter()
+                        .any(|action| matches!(action, Action::Identify { .. })),
+                    visible
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checkout_drops_expired_source_and_forwarded_token_keeps_emitted_id() {
+        let mut losses = losses();
+        losses.server_cookie_days = 7.0;
+        losses.p_checkout_domain = 1.0;
+        let events = [(0, Kind::Clicks), (8 * DAY, Kind::Orders)];
+        let checkout = world(&losses, &[(events.as_slice(), Collisions::default())]);
+        let ids = browsers(&project(Arm::Fpta, &checkout, &losses, 3));
+        assert_ne!(ids[0], ids[1]);
+
+        let owner = [(0, Kind::Clicks), (8 * DAY, Kind::Clicks)];
+        let recipient = [(8 * DAY + 1, Kind::Clicks)];
+        let shared = Collisions {
+            forwarded_link: true,
+            ..Collisions::default()
+        };
+        let forwarded = world(
+            &losses,
+            &[
+                (owner.as_slice(), Collisions::default()),
+                (recipient.as_slice(), shared),
+            ],
+        );
+        let ids = browsers(&project(Arm::Fpta, &forwarded, &losses, 3));
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[2]);
+    }
 
     #[test]
     fn safari_script_storage_expires_only_for_pixel_arms() {
@@ -329,7 +465,7 @@ mod tests {
             &losses,
             &[(VISITS, Collisions::default()), (&later, shared)],
         );
-        world.users[1].consent = false;
+        world.users[1].consent = Consent::Refused;
         let refused_at: Vec<_> = world
             .steps
             .iter()

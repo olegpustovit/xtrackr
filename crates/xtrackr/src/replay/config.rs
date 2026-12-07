@@ -25,6 +25,12 @@ pub(super) struct Parameter {
     /// When present, the grid uses these values instead of `value`.
     #[serde(default)]
     pub sweep: Vec<f64>,
+    #[serde(rename = "low")]
+    _low: Option<f64>,
+    #[serde(rename = "high")]
+    _high: Option<f64>,
+    #[serde(rename = "kind")]
+    _kind: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -98,11 +104,13 @@ losses! {
     server_cookie_days: Positive,
     safari_server_cookie_days: Positive,
     p_refuse_consent: Probability,
+    p_explicit_refusal_given_no_grant: Probability,
     p_adblock: Probability,
     p_adblock_blocks_first_party: Probability,
     p_inapp: Probability,
     p_inapp_link_carry: Probability,
     p_login: Probability,
+    p_cross_device: Probability,
     p_checkout_domain: Probability,
     p_checkout_link_carry: Probability,
     p_checkout_email: Probability,
@@ -123,7 +131,7 @@ pub(super) struct Cell {
 
 impl SweepConfig {
     pub fn parse(json: &str) -> Result<Self> {
-        let config: Self = serde_json::from_str(json).context("parse replay config")?;
+        let mut config: Self = serde_json::from_str(json).context("parse replay config")?;
         ensure!(!config.seeds.is_empty(), "seeds must not be empty");
         ensure!(!config.arms.is_empty(), "arms must not be empty");
         ensure!(
@@ -134,6 +142,17 @@ impl SweepConfig {
             config.windows_days.iter().all(|days| *days != Some(0)),
             "a window must be at least one day"
         );
+        config
+            .parameters
+            .entry("p_explicit_refusal_given_no_grant".into())
+            .or_insert(Parameter {
+                value: 1.0,
+                source: "Legacy binary consent gate".into(),
+                sweep: Vec::new(),
+                _low: None,
+                _high: None,
+                _kind: None,
+            });
         for name in config.parameters.keys() {
             ensure!(
                 PARAMETERS.iter().any(|(known, _)| known == name),
@@ -190,6 +209,37 @@ impl SweepConfig {
             .collect()
     }
 
+    pub fn central(&self) -> Cell {
+        let values = self
+            .parameters
+            .iter()
+            .map(|(name, p)| (name.clone(), p.value))
+            .collect();
+        Cell {
+            losses: Losses::from_cell(&values),
+            values,
+        }
+    }
+
+    pub fn one_at_a_time(&self) -> Vec<Cell> {
+        let mut cells = vec![self.central()];
+        for name in self.swept() {
+            let sweep = &self.parameters[name].sweep;
+            if let (Some(low), Some(high)) = (
+                sweep.iter().copied().reduce(f64::min),
+                sweep.iter().copied().reduce(f64::max),
+            ) {
+                for value in [low, high] {
+                    let mut cell = self.central();
+                    cell.values.insert(name.to_owned(), value);
+                    cell.losses = Losses::from_cell(&cell.values);
+                    cells.push(cell);
+                }
+            }
+        }
+        cells
+    }
+
     pub fn swept(&self) -> Vec<&str> {
         self.parameters
             .iter()
@@ -221,6 +271,36 @@ pub(super) mod tests {
         cell.insert("p_checkout_link_carry".into(), 1.0);
         cell.insert("p_checkout_email".into(), 1.0);
         Losses::from_cell(&cell)
+    }
+
+    #[test]
+    fn one_at_a_time_keeps_unswept_factors_at_central_values() -> Result<()> {
+        let mut json: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../eval/replay.json"))?;
+        let entry = &mut json["parameters"]["p_safari"];
+        entry["low"] = 0.1.into();
+        entry["high"] = 0.4.into();
+        entry["kind"] = "proxy".into();
+        entry["sweep"] = serde_json::json!([0.4, 0.1]);
+        let config = SweepConfig::parse(&json.to_string())?;
+        let cells = config.one_at_a_time();
+        assert_eq!(cells.len(), 5);
+        assert_eq!(
+            cells
+                .iter()
+                .map(|cell| cell.losses.p_safari)
+                .collect::<Vec<_>>(),
+            [0.25, 0.1, 0.4, 0.25, 0.25]
+        );
+        assert_eq!(
+            cells[1].losses.p_shared_device,
+            cells[0].losses.p_shared_device
+        );
+        assert_eq!(
+            cells[2].losses.p_shared_device,
+            cells[0].losses.p_shared_device
+        );
+        Ok(())
     }
 
     #[test]

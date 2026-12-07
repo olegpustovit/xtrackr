@@ -64,6 +64,8 @@ const GROUP_STREAM: u64 = 1;
 const USER_STREAM: u64 = 2;
 const ID_STREAM: u64 = 3;
 pub(super) const ARM_STREAM: u64 = 4;
+const CROSS_DEVICE_STREAM: u64 = 8;
+const CONSENT_STREAM: u64 = 9;
 
 /// What a session shares with the first session of its group.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -75,7 +77,28 @@ pub(super) struct Collisions {
     pub forwarded_link: bool,
 }
 
+impl Collisions {
+    pub const NAMES: [&str; 5] = [
+        "shared_device",
+        "shared_email",
+        "shared_phone",
+        "reassigned_phone",
+        "forwarded_link",
+    ];
+
+    pub fn flags(self) -> [bool; 5] {
+        [
+            self.device,
+            self.email,
+            self.phone,
+            self.reassigned_phone,
+            self.forwarded_link,
+        ]
+    }
+}
+
 pub(super) struct Member {
+    pub ordinal: u64,
     pub session: Session,
     pub collisions: Collisions,
 }
@@ -85,6 +108,8 @@ pub(super) struct Member {
 pub(super) struct Grouper {
     seed: u64,
     open: Vec<Member>,
+    next_ordinal: u64,
+    pub candidates: [u64; 5],
 }
 
 impl Grouper {
@@ -92,6 +117,8 @@ impl Grouper {
         Self {
             seed,
             open: Vec::new(),
+            next_ordinal: 0,
+            candidates: [0; 5],
         }
     }
 
@@ -104,17 +131,26 @@ impl Grouper {
             reassigned_phone: rng.chance(losses.p_reassigned_phone),
             forwarded_link: rng.chance(losses.p_forwarded_link),
         };
+        let ordinal = self.next_ordinal;
+        self.next_ordinal += 1;
+        if !self.open.is_empty() {
+            for (count, flag) in self.candidates.iter_mut().zip(collisions.flags()) {
+                *count += u64::from(flag);
+            }
+        }
         if !self.open.is_empty()
             && (self.open.len() as f64) < losses.max_group_size
             && collisions != Collisions::default()
         {
             self.open.push(Member {
+                ordinal,
                 session,
                 collisions,
             });
             return None;
         }
         let first = Member {
+            ordinal,
             session,
             collisions: Collisions::default(),
         };
@@ -122,8 +158,8 @@ impl Grouper {
         (!closed.is_empty()).then_some(closed)
     }
 
-    pub fn finish(self) -> Option<Vec<Member>> {
-        (!self.open.is_empty()).then_some(self.open)
+    pub fn finish(&mut self) -> Option<Vec<Member>> {
+        (!self.open.is_empty()).then(|| std::mem::take(&mut self.open))
     }
 }
 
@@ -131,6 +167,7 @@ impl Grouper {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Context {
     Device(usize),
+    SecondDevice(usize),
     InApp { user: usize, visit: usize },
 }
 
@@ -140,10 +177,20 @@ pub(super) enum Site {
     Checkout,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Consent {
+    Granted,
+    Refused,
+    NoAction,
+}
+
 pub(super) struct User {
     pub session: i64,
     pub device: usize,
-    pub consent: bool,
+    pub cross_device: bool,
+    pub switchable: bool,
+    pub consent: Consent,
     pub adblock: bool,
     pub adblock_blocks_first_party: bool,
     pub email: String,
@@ -151,6 +198,13 @@ pub(super) struct User {
     pub collisions: Collisions,
     /// Safari system browser; the draw of the device's owner counts.
     safari_draw: bool,
+    second_safari: bool,
+}
+
+pub(super) enum Link {
+    Forwarded,
+    InApp(Context),
+    Checkout(Context),
 }
 
 pub(super) struct Step {
@@ -163,7 +217,7 @@ pub(super) struct Step {
     pub context: Context,
     pub site: Site,
     /// A decorated link (`_xt`) carrying the ID stored in this context and site.
-    pub link: Option<(Context, Site)>,
+    pub link: Option<Link>,
     pub login: bool,
     pub purchase: Option<Purchase>,
 }
@@ -174,6 +228,7 @@ pub(super) struct Purchase {
     pub phone: bool,
     /// Position of the pixel among the pixel and webhook deliveries.
     pub pixel_slot: u32,
+    pub cross_device: bool,
 }
 
 pub(super) struct World {
@@ -188,6 +243,7 @@ impl World {
     pub fn safari(&self, context: Context) -> bool {
         match context {
             Context::Device(device) => self.users[device].safari_draw,
+            Context::SecondDevice(user) => self.users[user].second_safari,
             Context::InApp { .. } => false,
         }
     }
@@ -210,12 +266,26 @@ pub(super) fn realise(
         let mut rng = SplitMix64::keyed(seed, session, USER_STREAM);
         let mut ids = SplitMix64::keyed(seed, session, ID_STREAM);
         let safari_draw = rng.chance(losses.p_safari);
-        let consent = !rng.chance(losses.p_refuse_consent);
+        let grant = !rng.chance(losses.p_refuse_consent);
+        let mut consent_rng = SplitMix64::keyed(seed, session, CONSENT_STREAM);
+        let refuses = consent_rng.chance(losses.p_explicit_refusal_given_no_grant);
+        let consent = if grant {
+            Consent::Granted
+        } else if refuses {
+            Consent::Refused
+        } else {
+            Consent::NoAction
+        };
         let adblock = rng.chance(losses.p_adblock);
         let blocks_first_party = rng.chance(losses.p_adblock_blocks_first_party);
         let adblock_blocks_first_party = adblock && blocks_first_party;
         let mut email = format!("u{:016x}@example.test", ids.next());
-        let mut phone = format!("+49151{:08}", ids.next() % 100_000_000);
+        ids.next(); // Keep existing seeded IDs aligned after replacing random phones.
+        ensure!(
+            member.ordinal < 100_000_000_000_000,
+            "too many rows for unique synthetic phones"
+        );
+        let mut phone = format!("+1{:014}", member.ordinal);
         if let Some(first) = users.first() {
             if collisions.email {
                 email.clone_from(&first.email);
@@ -225,9 +295,13 @@ pub(super) fn realise(
             }
         }
         let device = if collisions.device { 0 } else { user };
+        let mut cross_device_rng = SplitMix64::keyed(seed, session, CROSS_DEVICE_STREAM);
+        let switch_device = cross_device_rng.chance(losses.p_cross_device);
         users.push(User {
             session,
             device,
+            cross_device: false,
+            switchable: false,
             consent,
             adblock,
             adblock_blocks_first_party,
@@ -235,6 +309,7 @@ pub(super) fn realise(
             phone,
             collisions,
             safari_draw,
+            second_safari: cross_device_rng.chance(losses.p_safari),
         });
 
         // Timestamps, order check, and purchase units.
@@ -273,6 +348,18 @@ pub(super) fn realise(
                 visit.end = index + 1;
             }
         }
+        let switchable_at = visits
+            .iter()
+            .skip(1)
+            .find(|range| {
+                kept[(*range).clone()]
+                    .iter()
+                    .any(|(event, _)| event.kind == Kind::Orders)
+            })
+            .map(|range| range.start);
+        let switch_at = switchable_at.filter(|_| switch_device);
+        users[user].switchable = switchable_at.is_some();
+        users[user].cross_device = switch_at.is_some();
         for (visit, range) in visits.into_iter().enumerate() {
             let in_app = rng.chance(losses.p_inapp);
             let carry = rng.chance(losses.p_inapp_link_carry);
@@ -283,15 +370,17 @@ pub(super) fn realise(
                 let (input, millis) = kept[index];
                 let context = if in_app && position == 0 {
                     Context::InApp { user, visit }
+                } else if switch_at.is_some_and(|switch| index >= switch) {
+                    Context::SecondDevice(user)
                 } else {
                     Context::Device(device)
                 };
                 let mut link = None;
                 if collisions.forwarded_link && visit == 0 && position == 0 {
-                    link = Some((Context::Device(users[0].device), Site::Store));
+                    link = Some(Link::Forwarded);
                 }
                 if in_app && carry && position == 1 {
-                    link = Some((Context::InApp { user, visit }, Site::Store));
+                    link = Some(Link::InApp(Context::InApp { user, visit }));
                 }
                 let mut site = Site::Store;
                 let purchase = (input.kind == Kind::Orders).then(|| {
@@ -302,13 +391,14 @@ pub(super) fn realise(
                     let pixel_slot = (rng.next() % (losses.webhook_retries as u64 + 2)) as u32;
                     if checkout {
                         site = Site::Checkout;
-                        link = checkout_carry.then_some((context, Site::Store));
+                        link = checkout_carry.then_some(Link::Checkout(context));
                     }
                     Purchase {
                         order_id: ids.uuid().to_string(),
                         email,
                         phone,
                         pixel_slot,
+                        cross_device: switch_at.is_some_and(|switch| index >= switch),
                     }
                 });
                 steps.push(Step {
@@ -353,6 +443,7 @@ mod tests {
 
     fn member(session: Session) -> Member {
         Member {
+            ordinal: session.session.unsigned_abs(),
             session,
             collisions: Collisions::default(),
         }
@@ -411,6 +502,36 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn adblock_is_one_seeded_draw_per_user() -> Result<()> {
+        let mut losses = losses();
+        losses.p_adblock = 0.25;
+        let events = [(0, Kind::Clicks), (1, Kind::Orders), (2, Kind::Orders)];
+        let mut blocked_users = 0;
+        for id in 0..1024 {
+            let world = realise(
+                vec![member(session(id, &events))],
+                &losses,
+                1,
+                PurchaseUnit::Order,
+                TimestampUnit::Ms,
+            )?;
+            let mut counts = crate::replay::WorldCounts::default();
+            let truth = crate::replay::truth(&world, &mut counts);
+            let blocked = world.users[0].adblock;
+            assert!(
+                truth
+                    .purchases
+                    .iter()
+                    .all(|purchase| purchase.adblock == blocked)
+            );
+            assert_eq!(counts.adblock_purchases, u64::from(blocked) * 2);
+            blocked_users += usize::from(blocked);
+        }
+        assert!((200..=310).contains(&blocked_users), "{blocked_users}");
         Ok(())
     }
 

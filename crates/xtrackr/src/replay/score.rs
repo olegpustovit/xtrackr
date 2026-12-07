@@ -15,6 +15,7 @@ pub(super) struct TruthPurchase {
     pub user: i64,
     pub ts: i64,
     pub consent: bool,
+    pub exposure: [bool; 5],
     pub adblock: bool,
 }
 
@@ -25,29 +26,28 @@ pub(super) struct Seen {
     pub customer: Option<i64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Key {
-    Customer(i64),
-    Browser(Uuid),
-}
-
 impl Seen {
-    /// The server's attribution key: the customer when resolved, else the browser.
-    fn key(self) -> Option<Key> {
-        self.customer
-            .map(Key::Customer)
-            .or(self.browser.map(Key::Browser))
-    }
-
-    fn matches(self, key: Key) -> bool {
-        match key {
-            Key::Customer(customer) => self.customer == Some(customer),
-            Key::Browser(browser) => self.browser == Some(browser),
-        }
+    fn matches(self, order: Self) -> bool {
+        (order.browser.is_some() && self.browser == order.browser)
+            || (order.customer.is_some() && self.customer == order.customer)
     }
 
     pub fn identified(self) -> bool {
-        self.key().is_some()
+        self.browser.is_some() || self.customer.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RecordedOrder {
+    pub identity: Seen,
+    pub ts: i64,
+    pub value_cents: Option<i64>,
+    pub currency: Option<String>,
+}
+
+impl RecordedOrder {
+    pub fn fields_correct(&self, purchase: &TruthPurchase) -> bool {
+        self.ts == purchase.ts && self.value_cents.is_none() && self.currency.is_none()
     }
 }
 
@@ -55,10 +55,11 @@ impl Seen {
 pub(super) struct Observed {
     /// Keyed by the world client ID.
     pub events: HashMap<Uuid, Seen>,
-    pub orders: HashMap<String, Seen>,
+    pub orders: HashMap<String, RecordedOrder>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Outcome {
     /// The user has no event in the window before the purchase: not eligible.
     NoPrior,
@@ -79,49 +80,41 @@ pub(super) fn score(
     purchase: &TruthPurchase,
     observed: &Observed,
     window_ms: Option<i64>,
-) -> Outcome {
+) -> (Outcome, bool) {
     let since = window_ms.map_or(i64::MIN, |window| purchase.ts.saturating_sub(window));
     let in_window = |event: &&TruthEvent| event.ts >= since && event.ts < purchase.ts;
-    let Some(target) = events
+    let target = events
         .iter()
         .filter(in_window)
-        .find(|event| event.user == purchase.user)
-    else {
-        return Outcome::NoPrior;
-    };
-    let Some(key) = observed
-        .orders
-        .get(&purchase.order_id)
-        .and_then(|seen| seen.key())
-    else {
-        return Outcome::Unlinked;
-    };
+        .find(|event| event.user == purchase.user);
+    let order = observed.orders.get(&purchase.order_id);
     let mut linked = events.iter().filter(in_window).filter(|event| {
-        observed
-            .events
-            .get(&event.client_id)
-            .is_some_and(|seen| seen.matches(key))
+        order.is_some_and(|order| {
+            observed
+                .events
+                .get(&event.client_id)
+                .is_some_and(|seen| seen.matches(order.identity))
+        })
     });
-    let Some(first) = linked.next() else {
-        return Outcome::Unlinked;
-    };
-    if !purchase.consent {
-        Outcome::ConsentViolation
-    } else if first.client_id == target.client_id {
-        Outcome::Correct {
+    let first = linked.next();
+    let outcome = match (target, first) {
+        (None, _) => Outcome::NoPrior,
+        (_, None) => Outcome::Unlinked,
+        (_, Some(_)) if !purchase.consent => Outcome::ConsentViolation,
+        (Some(target), Some(first)) if first.client_id == target.client_id => Outcome::Correct {
             mixed_history: linked.any(|event| event.user != purchase.user),
-        }
-    } else if first.user != purchase.user {
-        Outcome::WrongOtherUser
-    } else {
-        Outcome::WrongFirstEvent
-    }
+        },
+        (_, Some(first)) if first.user != purchase.user => Outcome::WrongOtherUser,
+        _ => Outcome::WrongFirstEvent,
+    };
+    (outcome, first.is_some())
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) struct Tally {
     pub purchases: u64,
     pub no_prior: u64,
+    pub recorded_with_attribution: u64,
     pub eligible: u64,
     pub correct: u64,
     pub correct_mixed_history: u64,
@@ -133,12 +126,15 @@ pub(super) struct Tally {
     pub adblock_correct: u64,
     pub adblock_wrong: u64,
     pub adblock_unlinked: u64,
+    pub exposed: [u64; 5],
+    pub exposed_wrong: [u64; 5],
 }
 
 impl Tally {
-    pub const COLUMNS: [&str; 14] = [
+    pub const COLUMNS: [&str; 15] = [
         "purchases",
         "no_prior",
+        "recorded_with_attribution",
         "eligible",
         "correct",
         "correct_mixed_history",
@@ -153,10 +149,11 @@ impl Tally {
         "adblock_unlinked",
     ];
 
-    pub fn values(&self) -> [u64; 14] {
+    pub fn values(&self) -> [u64; 15] {
         [
             self.purchases,
             self.no_prior,
+            self.recorded_with_attribution,
             self.eligible,
             self.correct,
             self.correct_mixed_history,
@@ -176,8 +173,15 @@ impl Tally {
         self.wrong_other_user + self.wrong_first_event
     }
 
-    pub fn add(&mut self, purchase: &TruthPurchase, outcome: &Outcome) {
+    pub fn add(&mut self, purchase: &TruthPurchase, outcome: &Outcome, attributed: bool) {
         self.purchases += 1;
+        self.recorded_with_attribution += u64::from(attributed);
+        for (i, exposed) in purchase.exposure.into_iter().enumerate() {
+            self.exposed[i] += u64::from(exposed);
+            self.exposed_wrong[i] += u64::from(
+                exposed && matches!(outcome, Outcome::WrongOtherUser | Outcome::WrongFirstEvent),
+            );
+        }
         if *outcome == Outcome::NoPrior {
             self.no_prior += 1;
             return;
@@ -212,6 +216,24 @@ impl Tally {
 mod tests {
     use super::*;
 
+    fn score(
+        events: &[TruthEvent],
+        purchase: &TruthPurchase,
+        observed: &Observed,
+        window: Option<i64>,
+    ) -> Outcome {
+        super::score(events, purchase, observed, window).0
+    }
+
+    impl From<Seen> for RecordedOrder {
+        fn from(identity: Seen) -> Self {
+            Self {
+                identity,
+                ..Self::default()
+            }
+        }
+    }
+
     const DAY: i64 = 86_400_000;
 
     fn id(n: u128) -> Uuid {
@@ -232,6 +254,7 @@ mod tests {
             user,
             ts,
             consent: true,
+            exposure: [false; 5],
             adblock: false,
         }
     }
@@ -257,6 +280,59 @@ mod tests {
     }
 
     #[test]
+    fn browser_and_customer_histories_both_contribute() {
+        let events = fixture();
+        let purchase = buy(1, 30 * DAY);
+        let mut observed = Observed::default();
+        observed.orders.insert(
+            "o1".into(),
+            Seen {
+                browser: browser(1).browser,
+                customer: Some(7),
+            }
+            .into(),
+        );
+        observed.events.insert(id(1), browser(1));
+        observed.events.insert(id(2), customer(7));
+        let correct = Outcome::Correct {
+            mixed_history: false,
+        };
+        assert_eq!(score(&events, &purchase, &observed, None), correct);
+        observed.events.insert(id(1), customer(7));
+        observed.events.insert(id(2), browser(1));
+        assert_eq!(score(&events, &purchase, &observed, None), correct);
+    }
+
+    #[test]
+    fn attribution_and_correct_fields_are_independent_coverage() {
+        let events = fixture();
+        let purchase = buy(1, 30 * DAY);
+        let mut observed = Observed::default();
+        observed.orders.insert(
+            "o1".into(),
+            RecordedOrder {
+                identity: browser(1),
+                ts: purchase.ts,
+                ..RecordedOrder::default()
+            },
+        );
+        assert!(observed.orders["o1"].fields_correct(&purchase));
+        assert_eq!(
+            super::score(&events, &purchase, &observed, None),
+            (Outcome::Unlinked, false)
+        );
+        observed.events.insert(id(3), browser(1));
+        observed.orders.get_mut("o1").unwrap().ts += 1;
+        assert!(!observed.orders["o1"].fields_correct(&purchase));
+        let (outcome, attributed) = super::score(&events, &purchase, &observed, Some(7 * DAY));
+        assert_eq!(outcome, Outcome::NoPrior);
+        let mut tally = Tally::default();
+        tally.add(&purchase, &outcome, attributed);
+        assert_eq!(tally.recorded_with_attribution, 1);
+        assert_eq!(tally.eligible, 0);
+    }
+
+    #[test]
     fn correct_and_windows() {
         let events = fixture();
         let purchase = buy(1, 30 * DAY);
@@ -264,7 +340,7 @@ mod tests {
         for n in [1, 2] {
             observed.events.insert(id(n), customer(7));
         }
-        observed.orders.insert("o1".into(), customer(7));
+        observed.orders.insert("o1".into(), customer(7).into());
         let correct = Outcome::Correct {
             mixed_history: false,
         };
@@ -290,7 +366,7 @@ mod tests {
         let mut observed = Observed::default();
         observed.events.insert(id(1), browser(1));
         observed.events.insert(id(2), browser(2));
-        observed.orders.insert("o1".into(), browser(2));
+        observed.orders.insert("o1".into(), browser(2).into());
         assert_eq!(
             score(&events, &buy(1, 30 * DAY), &observed, None),
             Outcome::WrongFirstEvent
@@ -306,8 +382,8 @@ mod tests {
         for n in [1, 2, 3] {
             observed.events.insert(id(n), customer(7));
         }
-        observed.orders.insert("o1".into(), customer(7));
-        observed.orders.insert("o2".into(), customer(7));
+        observed.orders.insert("o1".into(), customer(7).into());
+        observed.orders.insert("o2".into(), customer(7).into());
         assert_eq!(
             score(&events, &buy(2, 26 * DAY), &observed, None),
             Outcome::WrongOtherUser
@@ -336,12 +412,12 @@ mod tests {
             score(&events, &purchase, &observed, None),
             Outcome::Unlinked
         );
-        observed.orders.insert("o1".into(), Seen::default());
+        observed.orders.insert("o1".into(), Seen::default().into());
         assert_eq!(
             score(&events, &purchase, &observed, None),
             Outcome::Unlinked
         );
-        observed.orders.insert("o1".into(), browser(9));
+        observed.orders.insert("o1".into(), browser(9).into());
         observed.events.insert(id(1), Seen::default());
         assert_eq!(
             score(&events, &purchase, &observed, None),
@@ -356,22 +432,23 @@ mod tests {
         refused.consent = false;
         let mut observed = Observed::default();
         observed.events.insert(id(2), Seen::default());
-        observed.orders.insert("o1".into(), Seen::default());
+        observed.orders.insert("o1".into(), Seen::default().into());
         assert_eq!(score(&events, &refused, &observed, None), Outcome::Unlinked);
         observed.events.insert(id(3), browser(3));
-        observed.orders.insert("o1".into(), browser(3));
+        observed.orders.insert("o1".into(), browser(3).into());
         let outcome = score(&events, &refused, &observed, None);
         assert_eq!(outcome, Outcome::ConsentViolation);
         let mut tally = Tally::default();
-        tally.add(&refused, &outcome);
+        tally.add(&refused, &outcome, true);
         refused.adblock = true;
-        tally.add(&refused, &Outcome::Unlinked);
-        tally.add(&refused, &Outcome::NoPrior);
+        tally.add(&refused, &Outcome::Unlinked, false);
+        tally.add(&refused, &Outcome::NoPrior, false);
         assert_eq!(
             tally,
             Tally {
                 purchases: 3,
                 no_prior: 1,
+                recorded_with_attribution: 1,
                 eligible: 2,
                 unlinked: 1,
                 consent_violation: 1,

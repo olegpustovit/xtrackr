@@ -1,15 +1,17 @@
 {
-  "purchase_unit": "item",
+  "purchase_unit": "order",
   "ts_unit": "ms",
   "windows_days": [
     7,
-    28,
-    null
+    null,
+    28
   ],
   "seeds": [
     1,
     2,
-    3
+    3,
+    4,
+    5
   ],
   "arms": [
     "pixel",
@@ -40,6 +42,10 @@
     },
     "p_refuse_consent": {
       "value": 0.05,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_explicit_refusal_given_no_grant": {
+      "value": 0.5,
       "source": "PLACEHOLDER: no source yet, value not calibrated"
     },
     "p_adblock": {
@@ -108,6 +114,10 @@
     },
     "p_forwarded_link": {
       "value": 0.01,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_cross_device": {
+      "value": 0.1,
       "source": "PLACEHOLDER: no source yet, value not calibrated"
     }
   }
