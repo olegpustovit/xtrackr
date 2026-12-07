@@ -14,7 +14,7 @@ Inputs:
 - Client IP: from `x-xtrackr-client-ip` when `x-xtrackr-proxy-key` equals XTRACKR_PROXY_KEY (constant time; the site's
   same-origin proxy sends both), else from `cf-connecting-ip` (direct requests through Cloudflare). Never from the socket
   address. shortcut: cf-connecting-ip is trusted as given; upgrade by restricting the origin to Cloudflare IP ranges.
-- IP storage per workspace (`insights_settings.ip_mode`, default 2 = full; 1 = truncated /24 or /48; 0 = off).
+- IP storage per workspace (`insights_settings.ip_mode`, default 1 = truncated /24 or /48; 2 = full; 0 = off).
   When the event batch has consent:false, the IP is never stored (geo is still derived, then the IP is dropped).
 - Geo: `geo::Geo` over a MaxMind-format city database (DB-IP "IP to City Lite", CC BY 4.0, attribution shown in the UI),
   memory-mapped, path from XTRACKR_GEO_DB; missing file = no geo. Lookup decodes borrowed strings (English names).

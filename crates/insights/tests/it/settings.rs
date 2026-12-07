@@ -27,10 +27,10 @@ async fn workspace_ip_settings(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(settings::get(&pool, 1).await.unwrap(), IpMode::Full);
+    assert_eq!(settings::get(&pool, 1).await.unwrap(), IpMode::Truncated);
     for mode in [IpMode::Off, IpMode::Truncated, IpMode::Full] {
         settings::set(&pool, 1, mode).await.unwrap();
         assert_eq!(settings::get(&pool, 1).await.unwrap(), mode);
-        assert_eq!(settings::get(&pool, 2).await.unwrap(), IpMode::Full);
+        assert_eq!(settings::get(&pool, 2).await.unwrap(), IpMode::Truncated);
     }
 }

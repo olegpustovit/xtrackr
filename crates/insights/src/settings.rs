@@ -9,8 +9,9 @@ use sqlx::PgPool;
 #[repr(i16)]
 pub enum IpMode {
     Off = 0,
-    Truncated = 1,
+    // Privacy-preserving default; owners opt in to full addresses.
     #[default]
+    Truncated = 1,
     Full = 2,
 }
 
@@ -22,8 +23,8 @@ pub async fn get(pool: &PgPool, tenant_id: i64) -> Result<IpMode, sqlx::Error> {
     .fetch_optional(pool)
     .await?;
     Ok(match mode {
-        None | Some(2) => IpMode::Full,
-        Some(1) => IpMode::Truncated,
+        Some(2) => IpMode::Full,
+        None | Some(1) => IpMode::Truncated,
         Some(_) => IpMode::Off,
     })
 }

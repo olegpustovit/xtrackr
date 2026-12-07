@@ -39,7 +39,7 @@ export const isNumeric = (t?: ColType) => t === "int" || t === "float" || t === 
 
 // Display text for one cell. Empty strings read as "(none)" so direct traffic and unset UTMs stay visible.
 export function cellText(t: ColType | undefined, v: unknown): string {
-  if (v == null) return ""
+  if (v == null) return isNumeric(t) || t === "time" ? "" : "(none)"
   switch (t) {
     case "int": return int.format(Number(v))
     case "float": return dec.format(Number(v))

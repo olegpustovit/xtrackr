@@ -677,7 +677,7 @@ mod tests {
         let s = format!("/api/workspaces/{tenant}/insights");
         assert_eq!(
             call(&app, "GET", &s, &o, "").await,
-            (StatusCode::OK, r#"{"ip_mode":"full"}"#.into())
+            (StatusCode::OK, r#"{"ip_mode":"truncated"}"#.into())
         );
         assert_eq!(call(&app, "GET", &s, &m, "").await.0, StatusCode::NOT_FOUND);
         assert_eq!(
