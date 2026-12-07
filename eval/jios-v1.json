@@ -1,0 +1,231 @@
+{
+  "purchase_unit": "order",
+  "ts_unit": "ms",
+  "windows_days": [
+    null,
+    7
+  ],
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "arms": [
+    "pixel",
+    "conventional",
+    "fpta",
+    "fpta_no_retro"
+  ],
+  "parameters": {
+    "visit_gap_minutes": {
+      "value": 30,
+      "source": "Decision D4 and Google Analytics, About Analytics sessions (30-minute inactivity default). https://support.google.com/analytics/answer/9191807",
+      "low": 30,
+      "high": 30,
+      "kind": "design"
+    },
+    "p_safari": {
+      "value": 0.167,
+      "source": "Statcounter Germany, November 2026 desktop/mobile Safari and platform page-view shares; weighted rounded scenario anchors in sim-parameters.md §1. https://gs.statcounter.com/browser-market-share/desktop/germany/ https://gs.statcounter.com/browser-market-share/mobile/germany/ https://gs.statcounter.com/platform-market-share/desktop-mobile-tablet/germany/",
+      "low": 0.111,
+      "high": 0.242,
+      "kind": "proxy",
+      "sweep": [
+        0.111,
+        0.242
+      ]
+    },
+    "safari_script_storage_days": {
+      "value": 7,
+      "source": "WebKit ITP 2.1 seven-day script-set cookie cap. Replay uses a rolling event-time approximation. https://webkit.org/blog/8613/intelligent-tracking-prevention-2-1/",
+      "low": 7,
+      "high": 7,
+      "kind": "proxy"
+    },
+    "server_cookie_days": {
+      "value": 400,
+      "source": "xtrackr origin/xt5/replay crates/xtrackr/src/config.rs, COOKIE_DAYS default 400; 28 days is an alternate declared lifetime for sensitivity, independent of the rehydration window.",
+      "low": 28,
+      "high": 400,
+      "kind": "design"
+    },
+    "safari_server_cookie_days": {
+      "value": 400,
+      "source": "Central is no additional cap for the shop-origin deployment (xtrackr COOKIE_DAYS default 400). Low is an alternative capped-deployment approximation from WebKit's seven-day cloaking rule. https://webkit.org/blog/11338/cname-cloaking-and-bounce-tracking-defense/",
+      "low": 7,
+      "high": 400,
+      "kind": "design"
+    },
+    "p_refuse_consent": {
+      "value": 0.6,
+      "source": "sim-parameters.md effective-grant scenarios 5/40/80%; ineligible is their complement, including pending. Utz et al. (2019), figs. 5–6, informs the distinction. https://companion.de/wp-content/uploads/2020/01/uninformed-consent_Yl7FPEh.pdf",
+      "low": 0.2,
+      "high": 0.95,
+      "kind": "stress",
+      "sweep": [
+        0.2,
+        0.95
+      ]
+    },
+    "p_adblock": {
+      "value": 0.143,
+      "source": "Utz et al. (2019), §4.1, German site blocker detection; weighted scenario bands in sim-parameters.md §4 and Statcounter Germany device mix, November 2026. Pixel suppression is an assumption. https://companion.de/wp-content/uploads/2020/01/uninformed-consent_Yl7FPEh.pdf https://gs.statcounter.com/platform-market-share/desktop-mobile-tablet/germany/",
+      "low": 0.064,
+      "high": 0.278,
+      "kind": "proxy",
+      "sweep": [
+        0.064,
+        0.278
+      ]
+    },
+    "p_adblock_blocks_first_party": {
+      "value": 0,
+      "source": "NOT FOUND for telemetry-endpoint suppression conditional on blocker use. Endpoint-selectivity extremes chosen for the replay.",
+      "low": 0,
+      "high": 1,
+      "kind": "stress",
+      "sweep": [
+        0,
+        1
+      ]
+    },
+    "p_inapp": {
+      "value": 0.061,
+      "source": "ScientiaMobile MOVR Q1 2016, p. 13, contextual historical anchor; sim-parameters.md §5 mobile-only stress values multiplied by Statcounter Germany mobile weight, November 2026. https://data.wurfl.io/MOVR/pdf/2016_q1/MOVR_2016_q1.pdf#page=13 https://gs.statcounter.com/platform-market-share/desktop-mobile-tablet/germany/",
+      "low": 0,
+      "high": 0.183,
+      "kind": "stress",
+      "sweep": [
+        0,
+        0.183
+      ]
+    },
+    "p_inapp_link_carry": {
+      "value": 0.9,
+      "source": "NOT FOUND for successful propagation at a shop-controlled in-app handoff. Central retains the branch scenario value.",
+      "low": 0,
+      "high": 1,
+      "kind": "stress"
+    },
+    "p_login": {
+      "value": 0.1,
+      "source": "NOT FOUND for visit-level login; central retains the branch scenario value. Baymard illustrates the distinction between guest checkout and usable email. https://baymard.com/research-articles/make-guest-checkout-prominent",
+      "low": 0,
+      "high": 1,
+      "kind": "stress"
+    },
+    "p_checkout_domain": {
+      "value": 0,
+      "source": "NOT FOUND for German purchase journeys that switch to a separate checkout site. Central models one storefront origin.",
+      "low": 0,
+      "high": 1,
+      "kind": "stress"
+    },
+    "p_checkout_link_carry": {
+      "value": 1,
+      "source": "NOT FOUND for handoff success. Central assumes a controlled checkout URL carries its parameter.",
+      "low": 0,
+      "high": 1,
+      "kind": "stress"
+    },
+    "p_checkout_email": {
+      "value": 0.9,
+      "source": "NOT FOUND for usable checkout email rates; sim-parameters.md §7 supplies scenario inputs. Baymard illustrates guest email capture. https://baymard.com/research-articles/make-guest-checkout-prominent",
+      "low": 0.5,
+      "high": 1,
+      "kind": "stress",
+      "sweep": [
+        0.5,
+        1
+      ]
+    },
+    "p_checkout_phone": {
+      "value": 0,
+      "source": "NOT FOUND for usable checkout phone in the target setting. Central is email-only identification; phone is a separate optional design contrast.",
+      "low": 0,
+      "high": 1,
+      "kind": "stress"
+    },
+    "webhook_retries": {
+      "value": 3,
+      "source": "Branch replay fixture has three extra deliveries. Range spans zero to six extra deliveries and represents a test fixture.",
+      "low": 0,
+      "high": 6,
+      "kind": "design"
+    },
+    "max_group_size": {
+      "value": 4,
+      "source": "Branch replay fixture caps groups at four; range spans disabled collisions to a larger synthetic collision pool.",
+      "low": 1,
+      "high": 8,
+      "kind": "design"
+    },
+    "p_shared_device": {
+      "value": 0.01,
+      "source": "NOT FOUND for a shared shop browser profile; sim-parameters.md §9 mechanism band. Kaspersky/Toluna reports general device sharing as context. https://www.kaspersky.com/blog/connected-love-sharing-report/",
+      "low": 0,
+      "high": 0.05,
+      "kind": "stress",
+      "sweep": [
+        0,
+        0.05
+      ]
+    },
+    "p_shared_email": {
+      "value": 0.01,
+      "source": "NOT FOUND for shared checkout email among different German shoppers; sim-parameters.md §9 mechanism band. Pew reports general account sharing in partnered US internet users as context. https://www.pewresearch.org/internet/2014/02/11/main-report-30/",
+      "low": 0,
+      "high": 0.05,
+      "kind": "stress",
+      "sweep": [
+        0,
+        0.05
+      ]
+    },
+    "p_shared_phone": {
+      "value": 0,
+      "source": "NOT FOUND for concurrent use of the same checkout phone. Generic collision stress band from sim-parameters.md §9; disabled in the email-only central setting.",
+      "low": 0,
+      "high": 0.05,
+      "kind": "stress"
+    },
+    "p_reassigned_phone": {
+      "value": 0,
+      "source": "NOT FOUND for pairs of eligible German shoppers reusing the same reassigned checkout number within the trace. Generic collision stress band from sim-parameters.md §9; disabled centrally.",
+      "low": 0,
+      "high": 0.05,
+      "kind": "stress"
+    },
+    "p_forwarded_link": {
+      "value": 0.01,
+      "source": "NOT FOUND for forwarded shop links that carry a live browser ID. Generic collision stress band from sim-parameters.md §9.",
+      "low": 0,
+      "high": 0.05,
+      "kind": "stress",
+      "sweep": [
+        0,
+        0.05
+      ]
+    },
+    "p_cross_device": {
+      "value": 0.2,
+      "source": "PROPOSED ONLY. De Haan et al. (2018), table 2 (~20.7% in selected multi-device customers); Criteo H2 2016 (33% of analysed German transactions involve multiple devices). sim-parameters.md §6. https://pure.rug.nl/ws/files/64301618/jm.17.0113_1_.pdf https://www.criteo.com/blog/3-reasons-cross-device-shopping-costing-think/",
+      "low": 0.1,
+      "high": 0.35,
+      "kind": "proxy",
+      "sweep": [
+        0.1,
+        0.35
+      ]
+    },
+    "p_explicit_refusal_given_no_grant": {
+      "value": 0.333,
+      "low": 0.333,
+      "high": 0.333,
+      "kind": "proxy",
+      "source": "Utz et al. 2019 (companion.de uninformed-consent PDF, Figs 5-6): explicit refusal about 20% of banner exposures (5/20/40 scenario band in sim-parameters.md) divided by the 60% central no-grant share = 0.333. Held fixed: refused and no-action users behave identically in the replay; the split only changes the reported counters."
+    }
+  }
+}
