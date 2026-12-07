@@ -7,7 +7,7 @@
     let cfg = null, consent = null, b = null, last = null, mem = null, link = null;
 
     const sp = new URLSearchParams(loc.search), utm = {};
-    [['us', 'source'], ['um', 'medium'], ['uc', 'campaign']].forEach(([k, n]) => {
+    [['us', 'source'], ['um', 'medium'], ['uc', 'campaign'], ['ut', 'term'], ['ux', 'content']].forEach(([k, n]) => {
       const v = sp.get('utm_' + n);
       if (v) utm[k] = v;
     });
@@ -50,7 +50,7 @@
     const send = (n, e) => {
       try {
         const t = Date.now(), c = ok();
-        const body = { site: cfg.site, consent: c, events: [Object.assign({ id: uuid(), sid: sid(t), t, n, p: loc.pathname }, utm, e)] };
+        const body = { site: cfg.site, consent: c, events: [Object.assign({ id: uuid(), sid: sid(t), t, n, p: loc.pathname, sw: w.screen && w.screen.width }, utm, e)] };
         if (c && link) { body.link = link; link = null; }
         post('/e', body)
           .then((r) => (r.ok ? r.json() : null))

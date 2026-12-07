@@ -2,6 +2,8 @@ mod bench;
 mod bootstrap;
 mod config;
 mod handlers;
+#[cfg(feature = "insights")]
+mod insights;
 mod replay;
 mod routes;
 mod user;

@@ -26,6 +26,10 @@ pub async fn serve() -> anyhow::Result<()> {
     let pool = db::connect(&config.database_url, config.pool)
         .await
         .context("connect to PostgreSQL")?;
+    #[cfg(feature = "insights")]
+    xtrackr_insights::migrate(&pool)
+        .await
+        .context("apply insights migrations")?;
 
     let cancel = CancellationToken::new();
     let tracker = TaskTracker::new();
@@ -75,7 +79,7 @@ pub async fn serve() -> anyhow::Result<()> {
     tracing::info!(addr = %config.addr, signup = config.signup_open, oidc, sha = env!("XTRACKR_BUILD_SHA"), "listening");
 
     let shutdown = cancel.clone();
-    let served = axum::serve(listener, routes::router(app))
+    let served = axum::serve(listener, routes::router(app.clone()))
         .with_graceful_shutdown(async move {
             tokio::select! {
                 () = wait_for_signal() => tracing::info!("shutting down"),
@@ -94,6 +98,9 @@ pub async fn serve() -> anyhow::Result<()> {
     {
         tracing::warn!("background tasks did not finish within {DRAIN_TIMEOUT:?}");
     }
+    // After the core writer, so core events are written first.
+    #[cfg(feature = "insights")]
+    app.insights.drain(DRAIN_TIMEOUT).await;
     pool.close().await;
     served.context("HTTP server")
 }
@@ -140,6 +147,18 @@ async fn retention_task(pool: PgPool, days: u32, cancel: CancellationToken) {
             None => return,
             Some(Ok(deleted)) => tracing::info!(deleted, days, "retention purge"),
             Some(Err(e)) => tracing::error!(error = %e, "retention purge failed"),
+        }
+        #[cfg(feature = "insights")]
+        match cancel
+            .run_until_cancelled(crate::insights::purge(
+                &pool,
+                now - chrono::TimeDelta::days(days.into()),
+            ))
+            .await
+        {
+            None => return,
+            Some(Ok(deleted)) => tracing::info!(deleted, days, "insights retention purge"),
+            Some(Err(e)) => tracing::error!(error = %e, "insights retention purge failed"),
         }
         match cancel
             .run_until_cancelled(accounts.purge_sessions(now))

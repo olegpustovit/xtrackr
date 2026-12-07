@@ -36,8 +36,10 @@ pub fn router(state: AppState) -> Router {
             "/api/workspaces/{id}/webhook",
             post(account::rotate_webhook),
         )
-        .route("/api/report", get(report::report))
-        .route_layer(from_fn_with_state(state.clone(), auth::csrf));
+        .route("/api/report", get(report::report));
+    #[cfg(feature = "insights")]
+    let api = api.merge(crate::insights::routes());
+    let api = api.route_layer(from_fn_with_state(state.clone(), auth::csrf));
 
     let router = Router::new()
         .route("/e", post(collect::events))
@@ -65,7 +67,7 @@ pub fn router(state: AppState) -> Router {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -87,7 +89,10 @@ mod tests {
 
     /// Router over a lazy pool: these requests are answered before any database or account call.
     fn app() -> Router {
-        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        app_with(sqlx::PgPool::connect_lazy("postgres://localhost/unused").unwrap())
+    }
+
+    pub(crate) fn app_with(pool: sqlx::PgPool) -> Router {
         let tracker = TaskTracker::new();
         let ingest = Ingest::spawn(
             pool.clone(),
@@ -100,6 +105,17 @@ mod tests {
             CancellationToken::new(),
         );
         router(Arc::new(App {
+            #[cfg(feature = "insights")]
+            insights: crate::insights::Insights::new(
+                pool.clone(),
+                xtrackr_insights::capture::WriterConfig {
+                    queue: 1,
+                    batch: 1,
+                    flush: Duration::from_secs(1),
+                },
+                None,
+                None,
+            ),
             accounts: Accounts::new(pool.clone()),
             identity: Identity::new(pool.clone(), IdentifierHasher::new(KEY), None),
             pool,

@@ -6,8 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["oidc"]
+default = ["oidc", "insights"]
 oidc = ["dep:oidc-login"]
+insights = ["dep:xtrackr-insights"]
 
 [dependencies]
 xtrackr-core.workspace = true
@@ -27,6 +28,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 libc.workspace = true
 oidc-login = { workspace = true, optional = true }
+xtrackr-insights = { workspace = true, optional = true }
 
 [dev-dependencies]
 tower = { version = "0.5", default-features = false, features = ["util"] }

@@ -18,7 +18,7 @@ use super::{ApiError, AppState, parse, text};
 const WORKSPACE_MAX: usize = 64;
 
 /// JSON with Cache-Control: no-store.
-fn json(status: StatusCode, body: impl Serialize) -> Response {
+pub fn json(status: StatusCode, body: impl Serialize) -> Response {
     (status, [(CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
