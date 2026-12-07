@@ -100,3 +100,29 @@ export const Chevron = () => (
     <path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 )
+
+// A titled region of the screen: hairline-separated, header with optional actions, scrolling body.
+export function Pane({ title, actions, className, children }: { title: React.ReactNode; actions?: React.ReactNode; className?: string; children: React.ReactNode }) {
+  return (
+    <section className={"pane" + (className ? " " + className : "")}>
+      <header className="pane-head">
+        <h2>{title}</h2>
+        {actions}
+      </header>
+      <div className="pane-body">{children}</div>
+    </section>
+  )
+}
+
+// Small segmented control (tabs inside pane headers, granularity, chart metric).
+export function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; label: string }) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, l]) => (
+        <button key={v} type="button" aria-pressed={v === value} onClick={() => onChange(v)}>
+          {l}
+        </button>
+      ))}
+    </div>
+  )
+}

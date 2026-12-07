@@ -13,6 +13,6 @@ const gz = (f: string) => gzipSync(readFileSync(new URL(f, dist))).length
 const js = gz("app.js")
 const css = gz("app.css")
 console.log(`app.js ${(js / 1024).toFixed(1)} KB gzip, app.css ${(css / 1024).toFixed(1)} KB gzip`)
-// React 19 + react-dom alone is about 70 KB gzip; the app adds a few KB on top.
-if (js > 80 * 1024) fail("app.js over 80 KB gzip")
+// React 19 + react-dom are about 62 KB gzip, the React Compiler output about 7 KB; the views share the rest.
+if (js > 110 * 1024) fail("app.js over 110 KB gzip")
 if (css > 10 * 1024) fail("app.css over 10 KB gzip")

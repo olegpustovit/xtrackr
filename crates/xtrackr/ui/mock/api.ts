@@ -4,9 +4,12 @@ import config from "../fixtures/config.json"
 import me from "../fixtures/me.json"
 import members from "../fixtures/members.json"
 import report from "../fixtures/report.json"
+import { funnel, meta, rawEvents, realtime, runQuery, toCsv, type QueryBody } from "./insights"
 
-type Reply = { status: number; body?: unknown }
-type Body = Record<string, string | null | undefined>
+// csv replies are text/csv; everything else is JSON.
+export type Reply = { status: number; body?: unknown; csv?: string }
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Body = Record<string, any>
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 // Emails compare trimmed and lower-cased, as on the server.
@@ -17,6 +20,7 @@ export function createMock() {
   let authed = false
   const state = clone(me)
   const team: Record<string, { user_id: string; email: string; role: string }[]> = clone(members)
+  const ipMode: Record<string, string> = {}
   let n = 10
   const err = (status: number, error: string): Reply => ({ status, body: { error } })
   const ok = (body?: unknown, status = body === undefined ? 204 : 200): Reply => ({ status, body })
@@ -51,6 +55,31 @@ export function createMock() {
       return ok(w, 201)
     }
     if (route === "GET /report") return ok(fakeReport(u.searchParams))
+    const mine = (site: string | null) => state.workspaces.some((w) => w.sites.includes(site ?? ""))
+    if (parts[0] === "insights") {
+      const q = u.searchParams
+      const site = method === "GET" ? q.get("site") : body.site
+      if (parts[1] !== "meta" && !mine(site)) return err(404, "Unknown site")
+      switch (route) {
+        case "GET /insights/meta":
+          return ok(meta(true))
+        case "POST /insights/query":
+        case "POST /insights/query.csv": {
+          const b = body as QueryBody
+          if (!b.metrics?.length) return err(400, "Pick at least one metric")
+          if ((b.dimensions?.length ?? 0) > 3) return err(400, "At most 3 dimensions")
+          return path.endsWith(".csv") ? { status: 200, csv: toCsv(runQuery({ ...b, limit: b.limit ?? 100_000 })) } : ok(runQuery(b))
+        }
+        case "GET /insights/realtime":
+          return ok(realtime(site))
+        case "POST /insights/funnel":
+          if (!(body.steps?.length >= 2 && body.steps.length <= 8)) return err(400, "A funnel needs 2 to 8 steps")
+          return ok(funnel(site, body.from, body.to, body.steps))
+        case "GET /insights/events":
+          return ok(rawEvents(site, q.get("from") ?? "", q.get("to") ?? "", q.get("before"), Math.min(Number(q.get("limit") ?? 200), 5000)))
+      }
+      return err(404, "Not found")
+    }
     const ws = state.workspaces.find((w) => w.id === parts[1])
     if (parts[0] !== "workspaces" || !ws) return err(404, "Not found")
     const owner = ws.role === "owner"
@@ -77,6 +106,13 @@ export function createMock() {
         team[ws.id] = (team[ws.id] ?? []).filter((m) => m.user_id !== parts[3])
         if (parts[3] === state.user.id) state.workspaces = state.workspaces.filter((w) => w !== ws)
         return ok()
+      case "GET insights":
+        return ok({ ip_mode: ipMode[ws.id] ?? "full" })
+      case "PUT insights":
+        if (!owner) return err(403, "Only owners can change this")
+        if (!["full", "truncated", "off"].includes(body.ip_mode)) return err(400, "Unknown IP mode")
+        ipMode[ws.id] = body.ip_mode
+        return ok({ ip_mode: body.ip_mode })
       case "POST webhook":
         ws.webhook = true
         return ok({ token: "xtw_" + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) })
