@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from "react"
-import { api, ApiError, message, type Config, type Me } from "./api"
-import { href, navigate, onLink, useRoute } from "./route"
-import { presets } from "./report"
-import { Report } from "./Report"
+import { useEffect, useState } from "react"
+import { api, ApiError, message, type Config, type Me, type Workspace } from "./api"
+import { Explore } from "./Explore"
+import { FilterBar } from "./Filters"
+import { Overview } from "./Overview"
+import { Palette, type Command } from "./Palette"
+import { BASE, href, navigate, onLink, useRoute } from "./route"
 import { Settings } from "./Settings"
 import { SignIn } from "./SignIn"
-import { Chevron } from "./ui"
+import { clearCache, filtersOf, PRESETS, rangeOf, readable, setParams, type Range } from "./state"
+import { DIM_LABELS } from "./fmt"
 
 type Session = { config: Config; me: Me | null }
 
@@ -21,6 +24,7 @@ export function App() {
         if (e instanceof ApiError && e.status === 401) return null
         throw e
       })
+      if (!me) clearCache()
       setSession({ config, me })
       setError("")
     } catch (e) {
@@ -30,15 +34,16 @@ export function App() {
 
   useEffect(() => {
     load()
+    const out = () => load()
+    addEventListener("xt:signedout", out)
+    return () => removeEventListener("xt:signedout", out)
   }, [])
 
   if (error)
     return (
-      <main className="wrap main">
-        <p className="banner" role="alert">
-          {error}
-        </p>
-      </main>
+      <p className="banner fatal" role="alert">
+        {error}
+      </p>
     )
   if (!session) return null
   if (!session.me) return <SignIn config={session.config} onDone={load} />
@@ -46,155 +51,189 @@ export function App() {
 }
 
 export type Ctx = { config: Config; me: Me; reload: () => Promise<void>; fail: (e: unknown) => string }
+// What every view gets: the selected workspace and site, the date range and the global filters.
+export type View = { ctx: Ctx; ws: Workspace | undefined; site: string | undefined; range: Range; params: URLSearchParams }
+
+export const VIEWS = [
+  { page: "", label: "Overview", key: "o" },
+  { page: "explore", label: "Explore", key: "x" },
+  { page: "realtime", label: "Realtime", key: "r" },
+  { page: "funnels", label: "Funnels", key: "f" },
+  { page: "events", label: "Events", key: "e" },
+  { page: "settings", label: "Settings", key: "s" },
+] as const
+
+// Params that follow the user from view to view.
+const GLOBAL = ["w", "site", "range", "from", "to", "f"]
+export function viewHref(page: string, extra: Record<string, string> = {}) {
+  const cur = new URLSearchParams(location.search)
+  const q = new URLSearchParams()
+  for (const k of GLOBAL) cur.getAll(k).forEach((v) => q.append(k, v))
+  for (const [k, v] of Object.entries(extra)) q.set(k, v)
+  const s = readable(q.toString())
+  return BASE + page + (s ? "?" + s : "")
+}
+
+const typing = (t: EventTarget | null) =>
+  t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName))
 
 function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => Promise<void> }) {
   const { page, params } = useRoute()
+  const [palette, setPalette] = useState(false)
   const ws = me.workspaces.find((w) => w.id === params.get("w")) ?? me.workspaces[0]
   const site = ws?.sites.find((s) => s === params.get("site")) ?? ws?.sites[0]
-  const range = presets.find((p) => p.key === params.get("range"))?.key ?? "30d"
+  const range = rangeOf(params)
   const callbackError = params.get("error")
-  const report = page !== "settings"
-
-  // A 401 anywhere means the session ended: reload to show the sign-in screen.
   const fail = (e: unknown) => {
     if (e instanceof ApiError && e.status === 401) reload()
     return message(e)
   }
   const ctx: Ctx = { config, me, reload, fail }
-
+  const view: View = { ctx, ws, site, range, params }
   const logout = () => api("/api/auth/logout", "POST").then(() => navigate(href("", {})), fail).then(reload)
-  const link = (p: string, extra: Record<string, string | undefined> = {}) =>
-    href(p, { w: ws?.id, site, range: range === "30d" ? undefined : range, ...extra })
+  const current = VIEWS.find((v) => v.page === page) ?? VIEWS[0]
+
+  // Single-key view shortcuts and Cmd/Ctrl+K, never while typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        setPalette((p) => !p)
+        return
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector("dialog[open]")) return
+      const v = VIEWS.find((v) => v.key === e.key)
+      if (v) {
+        e.preventDefault()
+        navigate(viewHref(v.page))
+      }
+    }
+    addEventListener("keydown", onKey)
+    return () => removeEventListener("keydown", onKey)
+  }, [])
+
+  const commands: Command[] = [
+    ...VIEWS.map((v) => ({ group: "Go to", label: v.label, hint: v.key.toUpperCase(), run: () => navigate(viewHref(v.page)) })),
+    ...PRESETS.map((p) => ({ group: "Range", label: p.key === "today" ? "Today" : `Last ${p.label}`, run: () => setParams({ range: p.key === "30d" ? undefined : p.key, from: undefined, to: undefined }) })),
+    ...me.workspaces.flatMap((w) => w.sites.map((s) => ({ group: "Site", label: `${s}`, hint: w.name, run: () => setParams({ w: w.id, site: s }) }))),
+    ...Object.entries(DIM_LABELS)
+      .filter(([k]) => k !== "time")
+      .map(([k, l]) => ({ group: "Explore", label: `Break down by ${l.toLowerCase()}`, run: () => navigate(viewHref("explore", { d: k })) })),
+    ...(filtersOf(params).length ? [{ group: "Filters", label: "Clear all filters", run: () => setParams({ f: undefined }) }] : []),
+    { group: "Account", label: "Sign out", run: logout },
+  ]
 
   return (
-    <>
+    <div className="app">
       <header className="top">
-        <div className="wrap top-main">
-          <a className="brand" href={link("")} onClick={onLink}>
-            xtrackr
-          </a>
-          <div className="switch">
-            {me.workspaces.length > 0 && (
-              <span className="select">
-                <select aria-label="Workspace" value={ws?.id} onChange={(e) => navigate(href(page, { w: e.target.value }))}>
-                  {me.workspaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
-              </span>
-            )}
-            {report && ws && ws.sites.length > 0 && (
-              <>
-                <span className="sep" aria-hidden="true">
-                  /
-                </span>
-                <span className="select">
-                  <select aria-label="Site" value={site} onChange={(e) => navigate(link("", { site: e.target.value }))}>
-                    {ws.sites.map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                  </select>
-                </span>
-              </>
-            )}
-          </div>
-          <AccountMenu email={me.user.email} settings={link("settings")} logout={logout} />
-        </div>
-        <div className="wrap top-sub">
-          <nav className="tabs" aria-label="Main">
-            <a href={link("")} onClick={onLink} aria-current={report ? "page" : undefined}>
-              Report
-            </a>
-            <a href={link("settings")} onClick={onLink} aria-current={report ? undefined : "page"}>
-              Settings
-            </a>
-          </nav>
-          {report && site && (
-            <nav className="seg" aria-label="Date range">
-              {presets.map((p) => (
-                <a
-                  key={p.key}
-                  href={link("", { range: p.key === "30d" ? undefined : p.key })}
-                  onClick={onLink}
-                  aria-current={p.key === range ? "true" : undefined}
-                  aria-label={p.label}
-                >
-                  <span className="long" aria-hidden="true">
-                    {p.label}
-                  </span>
-                  <span className="short" aria-hidden="true">
-                    {p.short}
-                  </span>
-                </a>
+        <a className="brand" href={viewHref("")} onClick={onLink}>
+          xtrackr
+        </a>
+        <div className="scope">
+          {me.workspaces.length > 0 && (
+            <select aria-label="Workspace" value={ws?.id} onChange={(e) => setParams({ w: e.target.value, site: undefined, f: undefined })}>
+              {me.workspaces.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
               ))}
-            </nav>
+            </select>
+          )}
+          {ws && ws.sites.length > 0 && (
+            <>
+              <span className="sep" aria-hidden="true">
+                /
+              </span>
+              <select aria-label="Site" value={site} onChange={(e) => setParams({ site: e.target.value, f: undefined })}>
+                {ws.sites.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </>
           )}
         </div>
+        <RangePicker range={range} />
+        <FilterBar params={params} />
+        <button type="button" className="cmdk" onClick={() => setPalette(true)} aria-keyshortcuts="Control+K Meta+K">
+          Commands <kbd>Ctrl K</kbd>
+        </button>
       </header>
-      <main className="wrap main">
+      <nav className="rail" aria-label="Views">
+        {VIEWS.map((v) => (
+          <a key={v.page} href={viewHref(v.page)} onClick={onLink} aria-current={v === current ? "page" : undefined} aria-keyshortcuts={v.key}>
+            {v.label}
+            <kbd>{v.key.toUpperCase()}</kbd>
+          </a>
+        ))}
+        <div className="rail-foot">
+          <span className="rail-user" title={me.user.email}>
+            {me.user.email}
+          </span>
+          <button type="button" className="link" onClick={logout}>
+            Sign out
+          </button>
+        </div>
+      </nav>
+      <main className="content">
         {callbackError && (
           <p className="banner" role="alert">
             {oidcError(callbackError, config)}
           </p>
         )}
-        {report ? (
-          <Report ctx={ctx} ws={ws} site={site} range={range} link={link} />
+        {current.page === "" ? (
+          <Overview {...view} />
+        ) : current.page === "explore" ? (
+          <Explore {...view} />
+        ) : current.page === "settings" ? (
+          <div className="scroll-page">
+            <Settings ctx={ctx} ws={ws} install={params.get("install")} />
+          </div>
         ) : (
-          <Settings ctx={ctx} ws={ws} install={params.get("install")} />
+          <Placeholder title={current.label} />
         )}
       </main>
-    </>
+      {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
+    </div>
   )
 }
 
-// Account button with a light-dismiss popover menu, placed under the button.
-function AccountMenu({ email, settings, logout }: { email: string; settings: string; logout: () => void }) {
-  const button = useRef<HTMLButtonElement>(null)
-  const menu = useRef<HTMLDivElement>(null)
-  const place = (e: React.ToggleEvent<HTMLDivElement>) => {
-    const b = button.current
-    if (e.newState !== "open" || !b) return
-    const r = b.getBoundingClientRect()
-    e.currentTarget.style.top = `${r.bottom + scrollY + 6}px`
-    e.currentTarget.style.right = `${document.documentElement.clientWidth - r.right}px`
-  }
-  const close = () => menu.current?.hidePopover?.()
+// Realtime, Funnels and Events are built separately on this shell.
+function Placeholder({ title }: { title: string }) {
   return (
-    <>
-      <button ref={button} type="button" className="ghost account" popoverTarget="account-menu">
-        <span className="account-name">{email}</span>
-        <Chevron />
-      </button>
-      <div ref={menu} id="account-menu" className="menu" popover="auto" onBeforeToggle={place}>
-        <p className="menu-head">
-          <span>Signed in as</span>
-          {email}
-        </p>
-        <hr />
-        <a
-          href={settings}
-          onClick={(e) => {
-            close()
-            onLink(e)
-          }}
-        >
-          Account settings
-        </a>
-        <button
-          type="button"
-          onClick={() => {
-            close()
-            logout()
-          }}
-        >
-          Sign out
-        </button>
+    <section className="pane placeholder">
+      <header className="pane-head">
+        <h2>{title}</h2>
+      </header>
+      <p className="muted pad">Not built yet.</p>
+    </section>
+  )
+}
+
+function RangePicker({ range }: { range: Range }) {
+  const toIncl = new Date(Date.parse(range.to) - 86_400_000).toISOString().slice(0, 10)
+  const custom = (from: string, to: string) => from && to && from <= to && setParams({ from, to, range: undefined })
+  return (
+    <div className="range">
+      <div className="seg" role="group" aria-label="Date range">
+        {PRESETS.map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            aria-pressed={range.key === p.key}
+            onClick={() => setParams({ range: p.key === "30d" ? undefined : p.key, from: undefined, to: undefined })}
+          >
+            {p.label}
+          </button>
+        ))}
       </div>
-    </>
+      <input type="date" aria-label="From" value={range.from} max={toIncl} onChange={(e) => custom(e.target.value, toIncl)} />
+      <span className="sep" aria-hidden="true">
+        –
+      </span>
+      <input type="date" aria-label="To" value={toIncl} min={range.from} onChange={(e) => custom(range.from, e.target.value)} />
+    </div>
   )
 }
 

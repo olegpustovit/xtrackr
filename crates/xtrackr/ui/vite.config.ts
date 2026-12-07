@@ -18,6 +18,7 @@ function mockApi(): Plugin {
     req.on("end", () => {
       const reply = mock(req.method ?? "GET", "/api" + (req.url ?? ""), body ? JSON.parse(body) : {})
       res.statusCode = reply.status
+      if (reply.csv !== undefined) return res.setHeader("Content-Type", "text/csv"), res.end(reply.csv)
       if (reply.body !== undefined) res.setHeader("Content-Type", "application/json")
       res.end(reply.body === undefined ? undefined : JSON.stringify(reply.body))
     })
