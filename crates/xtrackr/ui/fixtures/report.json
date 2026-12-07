@@ -1,0 +1,297 @@
+{
+ "totals": {
+  "pageviews": 10856,
+  "visitors": 3192,
+  "sessions": 5971,
+  "conversions": 131,
+  "revenue_cents": 556750
+ },
+ "days": [
+  {
+   "day": "2026-11-08",
+   "pageviews": 180,
+   "visitors": 76,
+   "sessions": 99,
+   "conversions": 2
+  },
+  {
+   "day": "2026-11-09",
+   "pageviews": 343,
+   "visitors": 144,
+   "sessions": 189,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-10",
+   "pageviews": 336,
+   "visitors": 141,
+   "sessions": 185,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-11",
+   "pageviews": 329,
+   "visitors": 138,
+   "sessions": 181,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-12",
+   "pageviews": 372,
+   "visitors": 156,
+   "sessions": 205,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-13",
+   "pageviews": 365,
+   "visitors": 153,
+   "sessions": 201,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-14",
+   "pageviews": 215,
+   "visitors": 90,
+   "sessions": 118,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-15",
+   "pageviews": 211,
+   "visitors": 89,
+   "sessions": 116,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-16",
+   "pageviews": 394,
+   "visitors": 165,
+   "sessions": 217,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-17",
+   "pageviews": 387,
+   "visitors": 163,
+   "sessions": 213,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-18",
+   "pageviews": 380,
+   "visitors": 160,
+   "sessions": 209,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-19",
+   "pageviews": 373,
+   "visitors": 157,
+   "sessions": 205,
+   "conversions": 4
+  },
+  {
+   "day": "2026-11-20",
+   "pageviews": 416,
+   "visitors": 175,
+   "sessions": 229,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-21",
+   "pageviews": 245,
+   "visitors": 103,
+   "sessions": 135,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-22",
+   "pageviews": 241,
+   "visitors": 101,
+   "sessions": 133,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-23",
+   "pageviews": 395,
+   "visitors": 166,
+   "sessions": 217,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-24",
+   "pageviews": 438,
+   "visitors": 184,
+   "sessions": 241,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-25",
+   "pageviews": 431,
+   "visitors": 181,
+   "sessions": 237,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-26",
+   "pageviews": 424,
+   "visitors": 178,
+   "sessions": 233,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-27",
+   "pageviews": 417,
+   "visitors": 175,
+   "sessions": 229,
+   "conversions": 5
+  },
+  {
+   "day": "2026-11-28",
+   "pageviews": 276,
+   "visitors": 116,
+   "sessions": 152,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-29",
+   "pageviews": 272,
+   "visitors": 114,
+   "sessions": 150,
+   "conversions": 3
+  },
+  {
+   "day": "2026-11-30",
+   "pageviews": 446,
+   "visitors": 187,
+   "sessions": 245,
+   "conversions": 5
+  },
+  {
+   "day": "2026-12-01",
+   "pageviews": 439,
+   "visitors": 184,
+   "sessions": 241,
+   "conversions": 5
+  },
+  {
+   "day": "2026-12-02",
+   "pageviews": 482,
+   "visitors": 202,
+   "sessions": 265,
+   "conversions": 6
+  },
+  {
+   "day": "2026-12-03",
+   "pageviews": 475,
+   "visitors": 200,
+   "sessions": 261,
+   "conversions": 6
+  },
+  {
+   "day": "2026-12-04",
+   "pageviews": 468,
+   "visitors": 197,
+   "sessions": 257,
+   "conversions": 6
+  },
+  {
+   "day": "2026-12-05",
+   "pageviews": 307,
+   "visitors": 129,
+   "sessions": 169,
+   "conversions": 4
+  },
+  {
+   "day": "2026-12-06",
+   "pageviews": 302,
+   "visitors": 127,
+   "sessions": 166,
+   "conversions": 4
+  },
+  {
+   "day": "2026-12-07",
+   "pageviews": 497,
+   "visitors": 209,
+   "sessions": 273,
+   "conversions": 6
+  }
+ ],
+ "pages": [
+  {
+   "key": "/",
+   "count": 4210
+  },
+  {
+   "key": "/pricing",
+   "count": 1830
+  },
+  {
+   "key": "/docs/install",
+   "count": 1204
+  },
+  {
+   "key": "/blog/first-party-analytics",
+   "count": 911
+  },
+  {
+   "key": "/docs/api",
+   "count": 640
+  },
+  {
+   "key": "/about",
+   "count": 312
+  }
+ ],
+ "referrers": [
+  {
+   "key": "",
+   "count": 5120
+  },
+  {
+   "key": "news.ycombinator.com",
+   "count": 1402
+  },
+  {
+   "key": "www.google.com",
+   "count": 988
+  },
+  {
+   "key": "github.com",
+   "count": 410
+  },
+  {
+   "key": "duckduckgo.com",
+   "count": 122
+  }
+ ],
+ "utm_sources": [
+  {
+   "key": "newsletter",
+   "count": 620
+  },
+  {
+   "key": "mastodon",
+   "count": 214
+  },
+  {
+   "key": "partner",
+   "count": 88
+  }
+ ],
+ "events": [
+  {
+   "key": "pageview",
+   "count": 10856
+  },
+  {
+   "key": "signup",
+   "count": 182
+  },
+  {
+   "key": "order",
+   "count": 131
+  }
+ ]
+}
