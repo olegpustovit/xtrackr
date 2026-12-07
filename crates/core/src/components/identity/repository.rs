@@ -42,12 +42,13 @@ impl Identity {
         }
     }
 
-    /// Resolve raw identifiers (and optionally the browser that supplied them) to one customer.
+    /// Resolve raw identifiers and browsers to one customer in the workspace.
     /// Unusable identifiers are ignored. 0 matches create, 1 reuses, many merge into the lowest id,
     /// all in one transaction. Then events of `browsers` from the 28 days before `at` that have
     /// no customer are attached (rehydration). Calling it again with the same input changes nothing.
     pub async fn identify(
         &self,
+        tenant_id: i64,
         browsers: &[Uuid],
         identifiers: &[(IdentifierKind, &str)],
         at: DateTime<Utc>,
@@ -71,7 +72,7 @@ impl Identity {
             .iter()
             .map(|(kind, hash)| (*kind, hash.as_slice()))
             .unzip();
-        let mut locks: Vec<_> = identifiers
+        let locks: Vec<_> = identifiers
             .iter()
             .map(|(_, hash)| {
                 i64::from_be_bytes([
@@ -84,26 +85,32 @@ impl Identity {
                     .map(|browser| (browser.as_u128() >> 64) as i64),
             )
             .collect();
-        locks.sort_unstable();
-        locks.dedup();
 
         let mut resolution = loop {
             let mut tx = self.pool.begin().await?;
             sqlx::query!(
-                "SELECT pg_advisory_xact_lock(key)::text FROM unnest($1::bigint[]) AS key ORDER BY key",
+                "SELECT pg_advisory_xact_lock(key)::text FROM (
+                    SELECT DISTINCT hashtextextended(raw_key::text, $2) AS key
+                    FROM unnest($1::bigint[]) AS raw_key
+                ) scoped ORDER BY key",
                 &locks,
-            ).fetch_all(&mut *tx).await?;
+                tenant_id,
+            )
+            .fetch_all(&mut *tx)
+            .await?;
 
             let matches = sqlx::query!(
-                "SELECT id, merged_into FROM customers WHERE id IN (
+                "SELECT id, merged_into FROM customers WHERE tenant_id = $4 AND id IN (
                     SELECT i.customer_id FROM identifiers i
                     JOIN unnest($1::smallint[], $2::bytea[]) AS k(kind, hash) USING (kind, hash)
+                    WHERE i.tenant_id = $4
                     UNION
-                    SELECT customer_id FROM browser_customers WHERE browser_id = ANY($3)
+                    SELECT customer_id FROM browser_customers WHERE tenant_id = $4 AND browser_id = ANY($3)
                 ) ORDER BY id FOR NO KEY UPDATE",
                 &kinds,
                 &hashes as _,
                 browsers,
+                tenant_id,
             )
             .fetch_all(&mut *tx)
             .await?;
@@ -115,46 +122,48 @@ impl Identity {
             let created = matches.is_empty();
             let customer_id = match matches.first() {
                 Some(row) => row.id,
-                None => {
-                    sqlx::query_scalar!(
-                        "INSERT INTO customers (created_at) VALUES ($1) RETURNING id",
-                        at
-                    )
-                    .fetch_one(&mut *tx)
-                    .await?
-                }
+                None => sqlx::query_scalar!(
+                    "INSERT INTO customers (created_at, tenant_id) VALUES ($1, $2) RETURNING id",
+                    at,
+                    tenant_id
+                )
+                .fetch_one(&mut *tx)
+                .await?,
             };
             let merged: Vec<_> = matches.iter().skip(1).map(|row| row.id).collect();
             if !merged.is_empty() {
                 sqlx::query!(
                     "WITH moved_identifiers AS (
-                        UPDATE identifiers SET customer_id = $1 WHERE customer_id = ANY($2)
+                        UPDATE identifiers SET customer_id = $1 WHERE tenant_id = $3 AND customer_id = ANY($2)
                     ), moved_browsers AS (
-                        UPDATE browser_customers SET customer_id = $1 WHERE customer_id = ANY($2)
+                        UPDATE browser_customers SET customer_id = $1 WHERE tenant_id = $3 AND customer_id = ANY($2)
                     ), moved_events AS (
-                        UPDATE events SET customer_id = $1 WHERE customer_id = ANY($2)
+                        UPDATE events SET customer_id = $1 FROM sites
+                        WHERE events.site = sites.host AND sites.tenant_id = $3 AND customer_id = ANY($2)
                     ), moved_orders AS (
-                        UPDATE orders SET customer_id = $1 WHERE customer_id = ANY($2)
+                        UPDATE orders SET customer_id = $1 FROM sites
+                        WHERE orders.site = sites.host AND sites.tenant_id = $3 AND customer_id = ANY($2)
                     )
-                    UPDATE customers SET merged_into = $1 WHERE id = ANY($2)",
+                    UPDATE customers SET merged_into = $1 WHERE tenant_id = $3 AND id = ANY($2)",
                     customer_id,
                     &merged,
+                    tenant_id,
                 )
                 .execute(&mut *tx)
                 .await?;
             }
             sqlx::query!(
                 "WITH linked_identifiers AS (
-                    INSERT INTO identifiers (kind, hash, customer_id, created_at)
-                    SELECT kind, hash, $1, $2 FROM unnest($3::smallint[], $4::bytea[]) AS k(kind, hash)
-                    ON CONFLICT (kind, hash) DO UPDATE SET customer_id = EXCLUDED.customer_id
+                    INSERT INTO identifiers (tenant_id, kind, hash, customer_id, created_at)
+                    SELECT $6, kind, hash, $1, $2 FROM unnest($3::smallint[], $4::bytea[]) AS k(kind, hash)
+                    ON CONFLICT (tenant_id, kind, hash) DO UPDATE SET customer_id = EXCLUDED.customer_id
                     WHERE identifiers.customer_id <> EXCLUDED.customer_id
                 )
-                INSERT INTO browser_customers (browser_id, customer_id, created_at)
-                SELECT DISTINCT browser_id, $1, $2 FROM unnest($5::uuid[]) AS browser_id
-                ON CONFLICT (browser_id) DO UPDATE SET customer_id = EXCLUDED.customer_id
+                INSERT INTO browser_customers (tenant_id, browser_id, customer_id, created_at)
+                SELECT DISTINCT $6, browser_id, $1, $2 FROM unnest($5::uuid[]) AS browser_id
+                ON CONFLICT (tenant_id, browser_id) DO UPDATE SET customer_id = EXCLUDED.customer_id
                 WHERE browser_customers.customer_id <> EXCLUDED.customer_id",
-                customer_id, at, &kinds, &hashes as _, browsers,
+                customer_id, at, &kinds, &hashes as _, browsers, tenant_id,
             ).execute(&mut *tx).await?;
             tx.commit().await?;
             break Resolution {
@@ -173,18 +182,20 @@ impl Identity {
                 // A merge between commit and rehydration can change the target.
                 let attached = sqlx::query!(
                     "WITH target AS (
-                        SELECT id, merged_into FROM customers WHERE id = $1 FOR NO KEY UPDATE
+                        SELECT id, merged_into FROM customers WHERE id = $1 AND tenant_id = $5 FOR NO KEY UPDATE
                     ), attached_events AS (
-                        UPDATE events SET customer_id = target.id FROM target
-                        WHERE target.merged_into IS NULL AND browser_id = ANY($2)
+                        UPDATE events SET customer_id = target.id FROM target, sites
+                        WHERE events.site = sites.host AND sites.tenant_id = $5
+                        AND target.merged_into IS NULL AND browser_id = ANY($2)
                         AND customer_id IS NULL AND ts >= $3 AND ts <= $4
                         RETURNING 1
                     ), attached_orders AS (
-                        UPDATE orders SET customer_id = target.id FROM target
-                        WHERE target.merged_into IS NULL AND browser_id = ANY($2) AND customer_id IS NULL
+                        UPDATE orders SET customer_id = target.id FROM target, sites
+                        WHERE orders.site = sites.host AND sites.tenant_id = $5
+                        AND target.merged_into IS NULL AND browser_id = ANY($2) AND customer_id IS NULL
                     )
                     SELECT merged_into, (SELECT count(*) FROM attached_events) AS \"rehydrated!\" FROM target",
-                    resolution.customer_id, browsers, since, at,
+                    resolution.customer_id, browsers, since, at, tenant_id,
                 ).fetch_one(&self.pool).await?;
                 if let Some(target) = attached.merged_into {
                     resolution.customer_id = target;
@@ -198,9 +209,14 @@ impl Identity {
     }
 
     /// The customer a browser resolves to, if any.
-    pub async fn customer_of(&self, browser: Uuid) -> Result<Option<i64>, sqlx::Error> {
+    pub async fn customer_of(
+        &self,
+        tenant_id: i64,
+        browser: Uuid,
+    ) -> Result<Option<i64>, sqlx::Error> {
         sqlx::query_scalar!(
-            "SELECT customer_id FROM browser_customers WHERE browser_id = $1",
+            "SELECT customer_id FROM browser_customers WHERE tenant_id = $1 AND browser_id = $2",
+            tenant_id,
             browser
         )
         .fetch_optional(&self.pool)

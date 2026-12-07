@@ -45,6 +45,20 @@ pub(super) async fn run(
         );
     }
 
+    sqlx::query!(
+        "WITH tenant AS (
+            INSERT INTO tenants (name, created_at)
+            SELECT 'Benchmark', now() WHERE NOT EXISTS (SELECT 1 FROM sites WHERE host = $1)
+            RETURNING id
+         )
+         INSERT INTO sites (host, tenant_id, created_at)
+         SELECT $1, id, now() FROM tenant",
+        config.site,
+    )
+    .execute(&mut *guard)
+    .await
+    .context("register benchmark site")?;
+
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(

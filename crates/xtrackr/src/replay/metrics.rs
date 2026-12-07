@@ -1,9 +1,9 @@
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{Mode, SITE, simulation::Step};
+use super::{CHECKOUT_SITE, Mode, SITE, simulation::Step};
 
 pub(super) struct Truth(PgConnection);
 
@@ -34,16 +34,17 @@ struct Deduplication {
 }
 
 impl Truth {
-    pub async fn prepare(pool: &PgPool, reset: bool) -> Result<Self> {
+    pub async fn prepare(pool: &PgPool, reset: bool) -> Result<(Self, i64)> {
         // A dedicated connection owns both the temporary tables and the replay lock.
         let mut connection = pool.acquire().await?.detach();
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(730196213566726191)")
             .fetch_one(&mut connection)
             .await?;
         ensure!(locked, "another replay is using this database");
+        let mut tx = connection.begin().await?;
         if reset {
             sqlx::query("TRUNCATE TABLE events, orders, browser_customers, identifiers, customers RESTART IDENTITY")
-                .execute(&mut connection).await.context("reset xtrackr tables")?;
+                .execute(&mut *tx).await.context("reset xtrackr tables")?;
         } else {
             let occupied: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM events)
@@ -52,13 +53,49 @@ impl Truth {
                 OR EXISTS (SELECT 1 FROM identifiers)
                 OR EXISTS (SELECT 1 FROM customers)",
             )
-            .fetch_one(&mut connection)
+            .fetch_one(&mut *tx)
             .await?;
             ensure!(
                 !occupied,
                 "xtrackr tables contain data, use a dedicated empty database or pass --reset"
             );
         }
+        let tenant_id = sqlx::query_scalar!(
+            r#"WITH existing AS (
+                SELECT t.id FROM sites s JOIN tenants t ON t.id = s.tenant_id
+                WHERE s.host = $1 AND t.name = 'Replay'
+            ), created AS (
+                INSERT INTO tenants (name, created_at)
+                SELECT 'Replay', now() WHERE NOT EXISTS (SELECT 1 FROM existing)
+                RETURNING id
+            )
+            SELECT id AS "id!" FROM existing UNION ALL SELECT id FROM created"#,
+            SITE,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let hosts = [SITE, CHECKOUT_SITE];
+        sqlx::query!(
+            "INSERT INTO sites (host, tenant_id, created_at)
+             SELECT host, $1, now() FROM unnest($2::text[]) AS host
+             ON CONFLICT (host) DO NOTHING",
+            tenant_id,
+            &hosts as _,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let registered = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM sites WHERE tenant_id = $1 AND host = ANY($2)"#,
+            tenant_id,
+            &hosts as _,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(
+            registered == 2,
+            "replay sites belong to a different workspace"
+        );
+        tx.commit().await?;
         sqlx::raw_sql(
             "CREATE TEMP TABLE replay_users (id bigint PRIMARY KEY);
             CREATE TEMP TABLE replay_truth (
@@ -73,7 +110,7 @@ impl Truth {
         .execute(&mut connection)
         .await
         .context("create replay ground truth tables")?;
-        Ok(Self(connection))
+        Ok((Self(connection), tenant_id))
     }
 
     pub async fn remember(&mut self, user: i64, steps: &[Step]) -> Result<()> {
@@ -94,7 +131,7 @@ impl Truth {
         Ok(())
     }
 
-    pub async fn measure(&mut self, mode: Mode) -> Result<Metrics> {
+    pub async fn measure(&mut self, tenant_id: i64, mode: Mode) -> Result<Metrics> {
         sqlx::raw_sql("ANALYZE replay_truth")
             .execute(&mut self.0)
             .await?;
@@ -144,7 +181,8 @@ impl Truth {
             "SELECT count(*) FROM (
                 SELECT customer_id FROM (
                     SELECT bc.customer_id, t.true_user FROM replay_truth t
-                    JOIN browser_customers bc ON bc.browser_id IN (t.browser_id, t.login_browser_id)
+                    JOIN browser_customers bc ON bc.tenant_id = $2
+                       AND bc.browser_id IN (t.browser_id, t.login_browser_id)
                     UNION ALL
                     SELECT e.customer_id, t.true_user FROM replay_truth t JOIN events e USING (client_id)
                     UNION ALL
@@ -152,7 +190,7 @@ impl Truth {
                 ) attribution WHERE customer_id IS NOT NULL
                 GROUP BY customer_id HAVING min(true_user) <> max(true_user)
             ) merged",
-        ).bind(SITE).fetch_one(&mut self.0).await?;
+        ).bind(SITE).bind(tenant_id).fetch_one(&mut self.0).await?;
         Ok(Metrics {
             true_events,
             persisted_events,

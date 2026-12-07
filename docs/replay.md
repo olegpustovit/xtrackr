@@ -1,6 +1,6 @@
 # Replay xtrackr against recorded sessions
 
-Use a dedicated PostgreSQL database with the server stopped. The harness applies core migrations and refuses any database with rows in the xtrackr tables unless you pass `--reset`. Reset truncates the five xtrackr tables, resets their sequences, and does not cascade. A database advisory lock prevents overlapping replay runs. A failed replay can leave partial writes.
+Use a dedicated PostgreSQL database with the server stopped. The harness applies core migrations and refuses a database with rows in the event, order, or identity tables unless you pass `--reset`. Reset truncates those five tables and resets their sequences without cascading. Replay reuses its workspace and site registrations on repeat runs. A database advisory lock prevents overlapping replay runs. A failed replay can leave partial writes.
 
 From the repository root, set `REPLAY_DATABASE_URL` to the URL of that dedicated database and run both modes on the same input and seed.
 
@@ -43,7 +43,7 @@ A per-user SplitMix64 stream draws browser family, consent, in-app visits, login
 | `--p-link-carry` | 0.90 | Link carry probability for FPTA in-app handoffs. |
 | `--webhook N` | omitted | Each order has a pixel report. With the flag, add a webhook and N identical webhook retries. Place the pixel at a seeded pseudo-random position among those deliveries. |
 
-The harness models a separate checkout domain using independent browser storage and a checkout path. Reports use one canonical site key so pixel and webhook deliveries deduplicate against the same order. Event names are `pageview`, `cart`, and `order`. Synthetic checkout and login emails have the form `user<id>@example.test`. Core rehydration uses its configured lookback on recorded event times.
+The harness registers the storefront and checkout domains in one replay workspace. Cross-domain checkout events use the checkout site and model independent browser storage. Order reports use the storefront as their canonical site key so pixel and webhook deliveries deduplicate against the same order. Event names are `pageview`, `cart`, and `order`. Synthetic checkout and login emails have the form `user<id>@example.test`. Core rehydration uses its configured lookback on recorded event times.
 
 ## Results
 

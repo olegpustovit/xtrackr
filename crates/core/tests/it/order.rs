@@ -43,6 +43,7 @@ fn permutations<const N: usize>(
 
 #[sqlx::test]
 async fn order_merges_in_every_delivery_order(pool: PgPool) {
+    super::event::workspace(&pool, &["example.com"]).await;
     let mut pixel = report();
     pixel.at = pixel.at.with_nanosecond(0).unwrap();
     let webhook = OrderReport {
@@ -94,6 +95,7 @@ async fn order_merges_in_every_delivery_order(pool: PgPool) {
 
 #[sqlx::test]
 async fn retention_keeps_cutoff_and_newer_rows(pool: PgPool) {
+    super::event::workspace(&pool, &["example.com"]).await;
     let now = Utc::now().with_nanosecond(0).unwrap();
     let cutoff = now - Duration::days(7);
     let old = cutoff - Duration::seconds(1);
