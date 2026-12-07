@@ -1,22 +1,50 @@
-[package]
-name = "xtrackr"
-version = "0.1.0"
-edition = "2021"
-authors = ["Oleg Pustovit <oleg@nex.sh>"]
-description = "Experimental Rust HTTP service with a PostgreSQL schema for analytics"
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/xtrackr"]
 
-[dependencies]
-tokio = { version = "1.36", features = ["full"] }
-axum = "0.7"
-diesel = { version = "2.1.0", features = ["postgres", "chrono", "uuid", "r2d2", "serde_json"] }
-diesel_migrations = "2.1.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.dependencies]
+xtrackr-core = { path = "crates/core" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "signal", "net", "sync", "time"] }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "macros", "migrate", "chrono", "uuid"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+uuid = { version = "1.29.2", default-features = false, features = ["std", "v4", "serde"] }
+hmac = "0.12.1"
+sha2 = { version = "0.10.9", default-features = false }
+subtle = "2.6.1"
+thiserror = "2"
+anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { version = "1.7", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
-thiserror = "1.0"
-config = "0.14"
-dotenv = "0.15"
-anyhow = "1.0" 
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "json", "std"] }
+libc = "0.2"
+
+[profile.dev]
+opt-level = 0
+debug = 0
+incremental = true
+codegen-units = 256
+overflow-checks = true
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = 0
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
