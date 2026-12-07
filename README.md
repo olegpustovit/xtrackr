@@ -14,12 +14,14 @@ It is also the reference implementation for a paper on first-party tracking unde
 - **Workspaces.** Each workspace owns its sites, members and order-webhook token. Identity resolution never crosses workspaces: the same email on two workspaces is two customers.
 - **Dashboard.** Pageviews, visitors, sessions, conversions and revenue with the change against the previous period, a daily chart, an hour-by-weekday heatmap, and top pages, referrers, UTM sources and events. Settings cover sites with their install snippet, members, the webhook token and your account.
 - **Sign-in.** Email and password (argon2id), with optional OpenID Connect sign-in such as Microapps ID. OIDC lives in its own crate, `crates/oidc`, and the server compiles it only with the `oidc` Cargo feature (on by default). Without the feature or the `XTRACKR_OIDC_*` settings, the server has no OIDC code path.
+- **Insights module (optional).** `crates/insights`, compiled only with the `insights` Cargo feature (on by default). It adds per-event context (country, region and city from a local DB-IP Lite database, OS, device, browser, screen width, language, UTM term and content, and the IP address as the workspace allows), a query API over metrics and up to three dimensions with filters, funnels, a realtime view and a raw event list. See [docs/insights.md](docs/insights.md). The dashboard adds Explore, Realtime, Funnels and Events views when the module is present.
 - **Replay harness.** `xtrackr replay` runs recorded sessions (OTTO dataset format) through the same core code without HTTP, in FPTA mode or in a plain browser-pixel baseline mode, with simulated identity loss. See [docs/replay.md](docs/replay.md).
 - **Benchmark.** `xtrackr bench` measures ingest throughput, latency percentiles, CPU time and RSS. See [docs/bench.md](docs/bench.md).
 
 ## Privacy
 
-- xtrackr never reads or stores the client IP address. It reduces the user agent to a browser family code (Chrome, Safari, Firefox, Edge, in-app, other).
+- The core never reads the client IP address and reduces the user agent to a browser family code (Chrome, Safari, Firefox, Edge, in-app, other). A build with `--no-default-features` (the paper build) has no IP code path at all.
+- With the insights module, each workspace chooses what is kept of the IP address: truncated to /24 or /48 (the default), full, or nothing. Events sent without consent never keep an IP. The address is never used for identity.
 - Email and phone are stored only as keyed hashes.
 - With `requireConsent: true`, the script sends events without a browser ID until `xt('consent', true)`. It does not send identifiers or link IDs without consent. `xt('consent', false)` makes the server clear the cookie.
 - There is no browser fingerprinting and no fallback that guesses identity from IP or user agent.

@@ -24,6 +24,8 @@ Server rules:
 - An event named `order` with `o` also records the order from source `pixel`.
 - Response: `200 {"b":"<browser uuid>"|null}`. `400` for invalid input or a site that is not registered to any workspace, `503` if the ingest queue is full.
 
+Insights builds also accept, per event, `sw` (screen width in CSS pixels), `ut` (utm_term) and `ux` (utm_content); other builds ignore them. Behind a first-party proxy, the visitor IP is read from `x-xtrackr-client-ip` only when `x-xtrackr-proxy-key` matches `XTRACKR_PROXY_KEY`, else from `cf-connecting-ip`, never from the socket. See [insights.md](insights.md).
+
 ## POST /i  (identify)
 `{"site":"example.com","email":"..."?,"phone":"..."?}`. Only acts when the `xt_id` cookie is present (consent given). `204`.
 
