@@ -44,6 +44,8 @@ pub struct App {
     /// None when OIDC is not configured or discovery failed.
     #[cfg(feature = "oidc")]
     pub oidc: Option<oidc::Oidc>,
+    #[cfg(feature = "insights")]
+    pub insights: crate::insights::Insights,
 }
 
 pub type AppState = Arc<App>;
@@ -58,6 +60,17 @@ impl App {
         tracker: TaskTracker,
     ) -> anyhow::Result<Self> {
         Ok(Self {
+            #[cfg(feature = "insights")]
+            insights: crate::insights::Insights::new(
+                pool.clone(),
+                xtrackr_insights::capture::WriterConfig {
+                    queue: config.queue,
+                    batch: config.batch,
+                    flush: config.flush,
+                },
+                config.proxy_key.as_deref(),
+                config.geo_db.as_deref(),
+            ),
             accounts: Accounts::new(pool.clone()),
             pool,
             ingest,
@@ -278,6 +291,47 @@ pub fn identifiers<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The paper build reads no client IP: no IP header or socket address appears in its sources
+    /// (src/insights.rs is not compiled without the feature).
+    #[cfg(not(feature = "insights"))]
+    #[test]
+    fn paper_build_reads_no_client_ip() {
+        let sources = [
+            include_str!("../main.rs"),
+            include_str!("../bootstrap.rs"),
+            include_str!("../config.rs"),
+            include_str!("../routes.rs"),
+            include_str!("../user.rs"),
+            include_str!("mod.rs"),
+            include_str!("account.rs"),
+            include_str!("assets.rs"),
+            include_str!("auth.rs"),
+            include_str!("collect.rs"),
+            include_str!("oidc.rs"),
+            include_str!("report.rs"),
+            include_str!("webhook.rs"),
+        ];
+        // Split so this test does not match itself.
+        let needles = [
+            ["connecting", "-ip"],
+            ["client", "-ip"],
+            ["x-forwarded", "-for"],
+            ["x-real", "-ip"],
+            ["Connect", "Info"],
+            ["remote", "_addr"],
+            ["peer", "_addr"],
+        ];
+        for needle in needles.map(|n| n.concat()) {
+            for src in sources {
+                assert!(
+                    !src.to_ascii_lowercase()
+                        .contains(&needle.to_ascii_lowercase()),
+                    "{needle}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn clip_keeps_char_boundaries() {

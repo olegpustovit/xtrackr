@@ -1,6 +1,8 @@
 //! Environment configuration (prefix XTRACKR_). Parsed and validated once at startup.
 //! Secret values never appear in errors or logs.
 use std::net::SocketAddr;
+#[cfg(feature = "insights")]
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -19,6 +21,12 @@ pub struct Config {
     /// Set only when issuer and client id are configured.
     #[cfg(feature = "oidc")]
     pub oidc: Option<OidcConfig>,
+    /// Secret the site's same-origin proxy sends with the client IP (insights).
+    #[cfg(feature = "insights")]
+    pub proxy_key: Option<String>,
+    /// MaxMind-format city database for insights geo; None = no geo.
+    #[cfg(feature = "insights")]
+    pub geo_db: Option<PathBuf>,
     pub retention_days: u32,
     pub cookie_days: u32,
     pub cookie_domain: Option<String>,
@@ -138,6 +146,10 @@ impl Config {
             session_days: num(&get, "SESSION_DAYS", 30)?,
             #[cfg(feature = "oidc")]
             oidc,
+            #[cfg(feature = "insights")]
+            proxy_key: get("PROXY_KEY"),
+            #[cfg(feature = "insights")]
+            geo_db: get("GEO_DB").map(PathBuf::from),
             retention_days: num(&get, "RETENTION_DAYS", 395)?,
             cookie_days: num(&get, "COOKIE_DAYS", 400)?,
             cookie_domain,
@@ -220,6 +232,8 @@ mod tests {
         );
         assert_eq!(c.flush, Duration::from_millis(200));
         assert!(c.cookie_domain.is_none() && c.phone_cc.is_none());
+        #[cfg(feature = "insights")]
+        assert!(c.proxy_key.is_none() && c.geo_db.is_none());
     }
 
     #[test]

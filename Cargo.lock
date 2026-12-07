@@ -2631,6 +2631,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "xtrackr-core",
+ "xtrackr-insights",
 ]
 
 [[package]]

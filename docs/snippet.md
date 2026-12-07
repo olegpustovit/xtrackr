@@ -1,7 +1,7 @@
 # Browser snippet
 
 `GET /x.js` serves `crates/xtrackr/assets/x.js`: hand-written ES2017, no dependencies, no build step,
-about 4.3 KB raw and 1.8 KB gzipped. It implements the client side of [protocol.md](protocol.md).
+about 4.4 KB raw and 1.9 KB gzipped (budget: 2 KB). It implements the client side of [protocol.md](protocol.md).
 
 ## Install
 
@@ -32,7 +32,9 @@ It loads async, never blocks the page and never throws to it. Calls before `init
 - Session ID lives in `sessionStorage` (key `xt_s`) and is renewed after 30 minutes idle.
   The snippet writes no cookie and no `localStorage`; the `xt_id` cookie is HttpOnly and set by the server.
   The browser ID returned as `b` is kept in memory only.
-- `utm_source`, `utm_medium`, `utm_campaign` are read from the landing URL and sent with every event of that page load.
+- `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content` are read from the landing URL and sent
+  (as `us`, `um`, `uc`, `ut`, `ux`) with every event of that page load. Every event also carries `sw`, the screen
+  width in CSS pixels (`screen.width`). `ut`, `ux` and `sw` are used only by the optional insights module.
   Paths are sent without the query string. The referrer is sent with the first pageview only.
 - Single-page sites: a pageview is sent on `history.pushState`, `replaceState` and `popstate` when the path changes.
 - `_xt` on the landing URL is removed from the address bar with `history.replaceState`. If it is a UUID, it is sent

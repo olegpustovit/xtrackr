@@ -37,6 +37,7 @@ function load(href, queue, opt = {}) {
       sent.push({ url, init, body: JSON.parse(init.body) });
       return { ok: true, json: async () => ({ b: B }) };
     }),
+    screen: opt.noScreen ? undefined : { width: 1280 },
     addEventListener: on,
     URL,
     URLSearchParams,
@@ -66,7 +67,7 @@ function load(href, queue, opt = {}) {
 }
 
 test('replays queued calls in order with the protocol payload shape', async () => {
-  const p = load('https://shop.example/landing?utm_source=news&utm_medium=mail&utm_campaign=xmas', [
+  const p = load('https://shop.example/landing?utm_source=news&utm_medium=mail&utm_campaign=xmas&utm_term=shoes&utm_content=banner', [
     ['init', { endpoint: '/x' }],
     ['event', 'signup'],
     ['order', { id: 'A-1', value: 1999, currency: 'EUR' }],
@@ -85,11 +86,12 @@ test('replays queued calls in order with the protocol payload shape', async () =
     assert.equal(s.body.events.length, 1);
   }
   const [pv, ev, or] = p.events();
-  assert.deepEqual(Object.keys(pv).sort(), ['id', 'n', 'p', 'r', 'sid', 't', 'uc', 'um', 'us'].sort());
+  assert.deepEqual(Object.keys(pv).sort(), ['id', 'n', 'p', 'r', 'sid', 'sw', 't', 'uc', 'um', 'us', 'ut', 'ux'].sort());
   assert.equal(pv.n, 'pageview');
   assert.equal(pv.p, '/landing');
   assert.equal(pv.r, 'https://ref.example/a');
-  assert.deepEqual([pv.us, pv.um, pv.uc], ['news', 'mail', 'xmas']);
+  assert.deepEqual([pv.us, pv.um, pv.uc, pv.ut, pv.ux, pv.sw], ['news', 'mail', 'xmas', 'shoes', 'banner', 1280]);
+  assert.deepEqual([or.ut, or.sw], ['shoes', 1280]);
   assert.ok(Math.abs(pv.t - Date.now()) < 5000);
   assert.equal(ev.n, 'signup');
   assert.equal(ev.r, undefined);
@@ -226,6 +228,9 @@ test('never throws to the page', async () => {
   });
   r.xt('event', 'e');
   await tick();
+  const ns = load('https://shop.example/', [['init', { endpoint: '/x' }]], { noScreen: true });
+  await tick();
+  assert.equal(ns.events()[0].sw, undefined);
   // Events before init are dropped, not thrown.
   const q = load('https://shop.example/', [['event', 'early']]);
   await tick();

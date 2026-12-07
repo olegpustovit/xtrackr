@@ -34,10 +34,10 @@ struct Batch<'a> {
 }
 
 #[derive(Deserialize)]
-struct RawEvent<'a> {
-    id: Uuid,
+pub struct RawEvent<'a> {
+    pub id: Uuid,
     sid: Option<Uuid>,
-    t: i64,
+    pub t: i64,
     #[serde(borrow)]
     n: Text<'a>,
     #[serde(borrow)]
@@ -55,6 +55,15 @@ struct RawEvent<'a> {
     v: Option<i64>,
     #[serde(borrow)]
     c: Option<Text<'a>>,
+    /// Screen width, utm_term, utm_content: read only by the insights module.
+    #[cfg(feature = "insights")]
+    pub sw: Option<i64>,
+    #[cfg(feature = "insights")]
+    #[serde(borrow)]
+    pub ut: Option<Text<'a>>,
+    #[cfg(feature = "insights")]
+    #[serde(borrow)]
+    pub ux: Option<Text<'a>>,
 }
 
 /// Per-request values shared by every event in the batch.
@@ -117,6 +126,17 @@ pub async fn events(
             .try_submit(e)
             .map_err(|_| ApiError::Unavailable)?;
     }
+    #[cfg(feature = "insights")]
+    crate::insights::capture(
+        &app,
+        tenant,
+        &site,
+        &headers,
+        batch.consent,
+        ctx.now,
+        &batch.events,
+    )
+    .await;
     for o in &orders {
         order::record(&app.pool, o)
             .await
@@ -177,7 +197,7 @@ fn event(raw: &RawEvent<'_>, ctx: &Ctx<'_>) -> Result<Event, ApiError> {
 }
 
 /// Client time, or server time when it is missing or more than 24 h off.
-fn timestamp(ms: i64, now: DateTime<Utc>) -> DateTime<Utc> {
+pub fn timestamp(ms: i64, now: DateTime<Utc>) -> DateTime<Utc> {
     match DateTime::from_timestamp_millis(ms) {
         Some(t) if (t - now).abs() <= MAX_SKEW => t,
         _ => now,
