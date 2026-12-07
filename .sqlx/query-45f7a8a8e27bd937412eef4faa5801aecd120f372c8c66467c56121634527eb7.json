@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO orders (\n            site, order_id, sources, reports, browser_id, customer_id, value_cents, currency,\n            path, referrer, utm_source, utm_medium, utm_campaign, first_seen, updated_at\n         ) VALUES ($1, $2, ARRAY[$3::text], 1, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)\n         ON CONFLICT (site, order_id) DO UPDATE SET\n            sources = ARRAY(SELECT DISTINCT unnest(orders.sources || EXCLUDED.sources) ORDER BY 1),\n            reports = orders.reports + 1,\n            browser_id = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.browser_id, orders.browser_id)\n                ELSE COALESCE(orders.browser_id, EXCLUDED.browser_id) END,\n            customer_id = CASE WHEN $3 = 'webhook'\n                THEN COALESCE(EXCLUDED.customer_id, orders.customer_id)\n                ELSE COALESCE(orders.customer_id, EXCLUDED.customer_id) END,\n            value_cents = CASE WHEN $3 = 'webhook'\n                THEN COALESCE(EXCLUDED.value_cents, orders.value_cents)\n                ELSE COALESCE(orders.value_cents, EXCLUDED.value_cents) END,\n            currency = CASE WHEN $3 = 'webhook'\n                THEN COALESCE(EXCLUDED.currency, orders.currency)\n                ELSE COALESCE(orders.currency, EXCLUDED.currency) END,\n            path = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.path, orders.path)\n                ELSE COALESCE(orders.path, EXCLUDED.path) END,\n            referrer = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.referrer, orders.referrer)\n                ELSE COALESCE(orders.referrer, EXCLUDED.referrer) END,\n            utm_source = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.utm_source, orders.utm_source)\n                ELSE COALESCE(orders.utm_source, EXCLUDED.utm_source) END,\n            utm_medium = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.utm_medium, orders.utm_medium)\n                ELSE COALESCE(orders.utm_medium, EXCLUDED.utm_medium) END,\n            utm_campaign = CASE WHEN $3 = 'pixel'\n                THEN COALESCE(EXCLUDED.utm_campaign, orders.utm_campaign)\n                ELSE COALESCE(orders.utm_campaign, EXCLUDED.utm_campaign) END,\n            first_seen = LEAST(orders.first_seen, EXCLUDED.first_seen),\n            updated_at = GREATEST(orders.updated_at, EXCLUDED.updated_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "45f7a8a8e27bd937412eef4faa5801aecd120f372c8c66467c56121634527eb7"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO browser_customers (browser_id, customer_id, created_at) VALUES ($1, $2, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "982fe10f1e33f8fb79a54767321aa4853b989840b7e3be7ce7c8d2ec8b74cba6"
+}

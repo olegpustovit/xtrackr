@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH moved_identifiers AS (\n                        UPDATE identifiers SET customer_id = $1 WHERE customer_id = ANY($2)\n                    ), moved_browsers AS (\n                        UPDATE browser_customers SET customer_id = $1 WHERE customer_id = ANY($2)\n                    ), moved_events AS (\n                        UPDATE events SET customer_id = $1 WHERE customer_id = ANY($2)\n                    ), moved_orders AS (\n                        UPDATE orders SET customer_id = $1 WHERE customer_id = ANY($2)\n                    )\n                    UPDATE customers SET merged_into = $1 WHERE id = ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4345839c46a4ef64e300206e055c1089efeed8663bff5d2488e9388aba4b6c77"
+}

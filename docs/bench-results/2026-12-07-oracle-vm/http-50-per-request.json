@@ -1,0 +1,79 @@
+{
+  "command": [
+    "/tmp/xtrackr-bench",
+    "bench",
+    "--mode",
+    "http",
+    "--url",
+    "http://127.0.0.1:18791",
+    "--site",
+    "bench.test",
+    "--events",
+    "100000",
+    "--concurrency",
+    "4",
+    "--per-request",
+    "50",
+    "--seed",
+    "11690",
+    "--server-pid",
+    "2172447",
+    "--database-url",
+    "<redacted>",
+    "--out",
+    "http-100000.json"
+  ],
+  "elapsed_seconds": 0.382944216,
+  "events": 100000,
+  "events_per_second": 261134.64003853762,
+  "latency_ms": {
+    "kind": "http_request",
+    "p50": 0.577604,
+    "p95": 1.720652,
+    "p99": 2.863179,
+    "samples": 2000
+  },
+  "machine": {
+    "cores": 2,
+    "cpu_model": null,
+    "hostname": "instance-20240427-1440",
+    "kernel": "6.8.0-1067-oracle"
+  },
+  "mode": "http",
+  "process": {
+    "end": {
+      "cpu_sys_seconds": 0.055687,
+      "cpu_user_seconds": 0.029906,
+      "max_rss_bytes": 4194304,
+      "rss_bytes": 4386816
+    },
+    "idle": {
+      "cpu_sys_seconds": 0.002057,
+      "cpu_user_seconds": 0.001028,
+      "max_rss_bytes": 4063232,
+      "rss_bytes": 4313088
+    },
+    "run_cpu_sys_seconds": 0.05363,
+    "run_cpu_user_seconds": 0.028877999999999997
+  },
+  "server_process": {
+    "end": {
+      "cpu_sys_seconds": 0.08,
+      "cpu_user_seconds": 0.12,
+      "max_rss_bytes": 40505344,
+      "rss_bytes": 40505344
+    },
+    "idle": {
+      "cpu_sys_seconds": 0.0,
+      "cpu_user_seconds": 0.0,
+      "max_rss_bytes": 4390912,
+      "rss_bytes": 4390912
+    },
+    "run_cpu_sys_seconds": 0.08,
+    "run_cpu_user_seconds": 0.12
+  },
+  "versions": {
+    "postgresql": "18.6 (Ubuntu 18.6-1.pgdg22.04+2)",
+    "xtrackr_git_sha": "83aef72e3017afcb357a2d8c4d530a46ec0422d0"
+  }
+}

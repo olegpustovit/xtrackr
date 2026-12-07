@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO orders (site, order_id, sources, reports, browser_id, first_seen, updated_at, customer_id)\n         VALUES ('example.com', $1, ARRAY['pixel'], 1, $2, $3, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c539bbc31411c46cbc0611afc4c1e0dfc341d206c2d2074d98c2a2e0ba8f7a75"
+}

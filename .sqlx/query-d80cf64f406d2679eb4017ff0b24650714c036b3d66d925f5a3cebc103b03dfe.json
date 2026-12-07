@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT kind AS \"kind!\", key AS \"key!\", n AS \"count!\"\n            FROM (\n                SELECT kind, key, n, row_number() OVER (PARTITION BY kind ORDER BY n DESC, key) AS rn\n                FROM (\n                    SELECT CASE WHEN GROUPING(path) = 0 THEN 0\n                                WHEN GROUPING(referrer) = 0 THEN 1\n                                WHEN GROUPING(utm_source) = 0 THEN 2\n                                ELSE 3 END AS kind,\n                           coalesce(path, referrer, utm_source, ev) AS key,\n                           count(*) AS n\n                    FROM (SELECT CASE WHEN name = 'pageview' THEN path END AS path,\n                                 CASE WHEN name = 'pageview' THEN referrer END AS referrer,\n                                 CASE WHEN name = 'pageview' THEN utm_source END AS utm_source,\n                                 CASE WHEN name <> 'pageview' THEN name END AS ev\n                          FROM events WHERE site = $1 AND ts >= $2 AND ts < $3) x\n                    GROUP BY GROUPING SETS ((path), (referrer), (utm_source), (ev))\n                ) g\n                WHERE key IS NOT NULL\n            ) r\n            WHERE rn <= $4\n            ORDER BY kind, rn\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "key!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d80cf64f406d2679eb4017ff0b24650714c036b3d66d925f5a3cebc103b03dfe"
+}

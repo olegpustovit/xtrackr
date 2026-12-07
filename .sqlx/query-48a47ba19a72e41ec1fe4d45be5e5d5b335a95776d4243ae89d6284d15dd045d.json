@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH RECURSIVE s AS (\n            (SELECT site FROM events ORDER BY site LIMIT 1)\n            UNION ALL\n            SELECT (SELECT e.site FROM events e WHERE e.site > s.site ORDER BY e.site LIMIT 1)\n            FROM s WHERE s.site IS NOT NULL\n        )\n        SELECT site AS \"site!\" FROM s WHERE site IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "site!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "48a47ba19a72e41ec1fe4d45be5e5d5b335a95776d4243ae89d6284d15dd045d"
+}

@@ -1,7 +1,4 @@
-export DATABASE__URL=postgres://postgres:postgres@localhost:5432/xtrackr
-export DATABASE__MAX_CONNECTIONS=10
-export SERVER__ADDRESS=127.0.0.1:3000
-export PRIVACY__DATA_RETENTION_DAYS=90
-export PRIVACY__ANONYMIZE_IP=true
-export PRIVACY__COOKIE_LIFETIME_DAYS=365
-export RUST_LOG=info 
+export XTRACKR_DATABASE_URL=postgres://xtrackr:xtrackr@172.17.0.1:55440/xtrackr
+export XTRACKR_SITES=example.com
+export XTRACKR_ID_KEY=change-me-to-32-or-more-random-bytes
+export XTRACKR_ADMIN_TOKEN=change-me

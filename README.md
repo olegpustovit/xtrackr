@@ -1,69 +1,75 @@
-# XTrackr
+# xtrackr
 
-An unfinished Rust HTTP service with a PostgreSQL schema for web analytics.
-It starts a connection pool, runs migrations and exposes three routes.
+xtrackr is a first-party web analytics server written in Rust. A small script on your site sends events to xtrackr through a path on the same domain. xtrackr stores them in PostgreSQL and shows them on an owner-only dashboard.
 
-![Actual health and placeholder endpoint responses from a local run](docs/demo/responses.png)
+It is also the reference implementation for a paper on first-party tracking under browser tracking prevention. The replay harness and benchmark in this repository produce the paper's measurements.
 
-The capture shows the current behavior, including placeholder replies. It does
-not demonstrate working analytics. See [capture details](docs/demo/README.md).
+## What it does
 
-## What works and what does not
+- **Collection.** `x.js` (4.3 KB, 1.8 KB gzipped) queues calls made before it loads, sends pageviews and custom events, and gives each event a client event ID. Single-page sites get a pageview on every history change.
+- **Browser ID.** The server sets an `xt_id` cookie (HttpOnly, Secure, SameSite=Lax). The script never writes a cookie or local storage. The `_xt` link parameter carries the ID to a sibling domain or from an in-app browser to the system browser.
+- **Identity resolution.** When a visitor logs in or checks out, `xt('identify', {email, phone})` normalises the identifier (lower-case email without the `+alias`, E.164 phone) and stores only a keyed HMAC-SHA256 of it. No match creates a customer, one match reuses it, several matches merge into the lowest customer ID. The merge runs in one PostgreSQL transaction, and repeating it changes nothing.
+- **Rehydration.** After identification, the browser's anonymous events from the previous 28 days are attached to the customer.
+- **Deduplication.** Events are unique by client event ID. Orders have one row per order ID, whether they come from the script, a back-end webhook or retries. The script's report keeps the attribution fields (page, referrer, UTM). The webhook's report sets the value, currency and customer. Both are single-row `INSERT ... ON CONFLICT` writes.
+- **Dashboard.** Pageviews, visitors, sessions, conversions and revenue over time, plus top pages, referrers, UTM sources and custom events. The owner logs in with a token.
+- **Replay harness.** `xtrackr replay` runs recorded sessions (OTTO dataset format) through the same core code without HTTP, in FPTA mode or in a plain browser-pixel baseline mode, with simulated identity loss. See [docs/replay.md](docs/replay.md).
+- **Benchmark.** `xtrackr bench` measures ingest throughput, latency percentiles, CPU time and RSS. See [docs/bench.md](docs/bench.md).
 
-| Route | Current behavior |
+## Privacy
+
+- xtrackr never reads or stores the client IP address. It reduces the user agent to a browser family code (Chrome, Safari, Firefox, Edge, in-app, other).
+- Email and phone are stored only as keyed hashes.
+- With `requireConsent: true`, the script sends events without a browser ID until `xt('consent', true)`. It does not send identifiers or link IDs without consent. `xt('consent', false)` makes the server clear the cookie.
+- There is no browser fingerprinting and no fallback that guesses identity from IP or user agent.
+- A daily job deletes events and orders older than `XTRACKR_RETENTION_DAYS` (default 395).
+
+## Install on a site
+
+Serve xtrackr under a path of your own domain. On Cloudflare Pages, a Pages Function that forwards `/x/e`, `/x/i` and `/x/x.js` is enough. Then add:
+
+```html
+<script>window.xt=window.xt||function(){(xt.q=xt.q||[]).push(arguments)};xt('init',{endpoint:'/x'})</script>
+<script async src="/x/x.js"></script>
+```
+
+The script API is in [docs/snippet.md](docs/snippet.md). The HTTP protocol, including the order webhook, is in [docs/protocol.md](docs/protocol.md).
+
+## Run
+
+You need Rust 1.100 and PostgreSQL. Migrations are embedded and run at startup.
+
+```sh
+export XTRACKR_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/xtrackr
+export XTRACKR_SITES=example.com              # allowed site hosts, comma-separated
+export XTRACKR_ID_KEY=...                     # at least 32 bytes; keys identifier hashes and the admin cookie
+export XTRACKR_ADMIN_TOKEN=...                # dashboard login
+cargo run --release -p xtrackr                # listens on 127.0.0.1:8790
+```
+
+Optional settings: `XTRACKR_ADDR`, `XTRACKR_WEBHOOK_TOKEN` (enables `POST /webhook/order`), `XTRACKR_RETENTION_DAYS`, `XTRACKR_COOKIE_DAYS` (400), `XTRACKR_COOKIE_DOMAIN`, `XTRACKR_PHONE_CC` (default calling code), `XTRACKR_POOL` (4), `XTRACKR_QUEUE` (10000), `XTRACKR_BATCH` (500), `XTRACKR_FLUSH_MS` (200), `XTRACKR_LOG_JSON`.
+
+The dashboard is at `/dashboard/`.
+
+## How ingest works
+
+The `/e` handler validates a batch of up to 50 events and puts them on a bounded queue. When the queue is full it answers 503 rather than growing. One writer task drains the queue and writes up to `XTRACKR_BATCH` events per statement (a multi-row insert from `UNNEST` arrays), or a partial batch after `XTRACKR_FLUSH_MS`. On shutdown it writes what is queued before exiting.
+
+## Development
+
+```sh
+make db        # PostgreSQL 18 in Docker on 172.17.0.1:55440
+make check     # fmt, clippy, Rust tests (cargo t), snippet tests
+```
+
+`cargo t` runs each test case in its own process with a hard deadline: 2 s for unit tests, 5 s for integration tests. Integration tests use a fresh migrated database per case. The dashboard source is in `crates/xtrackr/ui` (React, Vite, Bun). `bun run build` writes the three files the binary embeds.
+
+## Layout
+
+| Path | Contents |
 | --- | --- |
-| `GET /health` | Return `OK` |
-| `POST /track` | Return `Event tracked` without reading or storing the event |
-| `POST /consent` | Return `Consent updated` without reading or storing consent |
-
-There is no `/session` route. The privacy settings are loaded but not applied.
-IP anonymization, retention, consent management and deletion are not implemented.
-
-
-## Run locally
-
-You need Rust, PostgreSQL and its `libpq` development library for Diesel. The
-recorded run used the locked dependencies and PostgreSQL 13 in a temporary local
-container. Use an empty development database; startup runs the migrations.
-
-```sh
-git clone https://github.com/olegpustovit/xtrackr.git
-cd xtrackr
-cargo build --locked
-```
-
-Export the nested settings with **double underscores** between their parts:
-
-```sh
-export DATABASE__URL='postgres://your-user:your-password@127.0.0.1:5432/xtrackr'
-export DATABASE__MAX_CONNECTIONS=2
-export SERVER__ADDRESS='127.0.0.1:3000'
-export PRIVACY__DATA_RETENTION_DAYS=90
-export PRIVACY__ANONYMIZE_IP=true
-export PRIVACY__COOKIE_LIFETIME_DAYS=365
-cargo run --locked
-```
-
-The privacy values are required configuration fields, not enforced policies.
-Use credentials for your own local development database, not the literal example.
-
-In another terminal:
-
-```sh
-sh docs/demo/requests.sh
-```
-
-The service embeds its migrations, so this quick start does not require the
-Diesel CLI. The existing Dockerfile and Compose file are legacy setup material;
-they have not been qualified and use an old toolchain and different environment
-variable names. Use the direct-source instructions above.
-
-## Implementation
-
-The handlers are in [src/main.rs](src/main.rs), configuration in
-[src/config.rs](src/config.rs), and database tables in [migrations](migrations).
-The database connection does not make the placeholder handlers persist data.
-This prototype is not ready to collect real visitor information.
+| `crates/core` | Components: `event` (model, batch insert, ingest queue), `identity`, `order`, `stats`, `retention`; migrations |
+| `crates/xtrackr` | Binary: HTTP server, `replay`, `bench`; the snippet in `assets/`; the dashboard in `ui/` |
+| `docs` | Protocol, snippet, replay and benchmark documentation |
 
 ## License
 

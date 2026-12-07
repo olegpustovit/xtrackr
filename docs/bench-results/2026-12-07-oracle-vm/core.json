@@ -1,0 +1,62 @@
+{
+  "command": [
+    "/tmp/xtrackr-bench",
+    "bench",
+    "--mode",
+    "core",
+    "--database-url",
+    "<redacted>",
+    "--events",
+    "200000",
+    "--concurrency",
+    "4",
+    "--batch",
+    "500",
+    "--queue",
+    "10000",
+    "--flush",
+    "50",
+    "--seed",
+    "1",
+    "--out",
+    "core.json"
+  ],
+  "elapsed_seconds": 3.771972551,
+  "events": 200000,
+  "events_per_second": 53022.655201183086,
+  "latency_ms": {
+    "kind": "submit_group_to_flush",
+    "p50": 33.700066,
+    "p95": 37.905215,
+    "p99": 134.487066,
+    "samples": 400
+  },
+  "machine": {
+    "cores": 2,
+    "cpu_model": null,
+    "hostname": "instance-20240427-1440",
+    "kernel": "6.8.0-1067-oracle"
+  },
+  "mode": "core",
+  "process": {
+    "end": {
+      "cpu_sys_seconds": 0.076623,
+      "cpu_user_seconds": 0.162261,
+      "max_rss_bytes": 6422528,
+      "rss_bytes": 6475776
+    },
+    "idle": {
+      "cpu_sys_seconds": 0.007373,
+      "cpu_user_seconds": 0.001474,
+      "max_rss_bytes": 4325376,
+      "rss_bytes": 4345856
+    },
+    "run_cpu_sys_seconds": 0.06924999999999999,
+    "run_cpu_user_seconds": 0.16078699999999999
+  },
+  "server_process": null,
+  "versions": {
+    "postgresql": "18.6 (Ubuntu 18.6-1.pgdg22.04+2)",
+    "xtrackr_git_sha": "83aef72e3017afcb357a2d8c4d530a46ec0422d0"
+  }
+}

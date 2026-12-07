@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH e AS (\n                SELECT day,\n                       count(*) FILTER (WHERE name = 'pageview') AS pageviews,\n                       count(DISTINCT browser_id) AS visitors,\n                       count(DISTINCT session_id) AS sessions\n                FROM (SELECT (ts AT TIME ZONE 'UTC')::date AS day, name, browser_id, session_id\n                      FROM events WHERE site = $1 AND ts >= $2 AND ts < $3) x\n                GROUP BY ROLLUP (day)\n            ), o AS (\n                SELECT day, count(*) AS conversions, sum(value_cents)::int8 AS revenue\n                FROM (SELECT (first_seen AT TIME ZONE 'UTC')::date AS day, value_cents\n                      FROM orders WHERE site = $1 AND first_seen >= $2 AND first_seen < $3) x\n                GROUP BY ROLLUP (day)\n            ), d AS (\n                SELECT g::date AS day\n                FROM generate_series(date_trunc('day', $2 AT TIME ZONE 'UTC'),\n                                     ($3 AT TIME ZONE 'UTC') - interval '1 microsecond',\n                                     interval '1 day') g\n                UNION ALL SELECT NULL\n            )\n            SELECT d.day AS \"day?\",\n                   coalesce(e.pageviews, 0) AS \"pageviews!\",\n                   coalesce(e.visitors, 0) AS \"visitors!\",\n                   coalesce(e.sessions, 0) AS \"sessions!\",\n                   coalesce(o.conversions, 0) AS \"conversions!\",\n                   coalesce(o.revenue, 0) AS \"revenue_cents!\"\n            FROM d\n            LEFT JOIN e ON coalesce(e.day, 'infinity') = coalesce(d.day, 'infinity')\n            LEFT JOIN o ON coalesce(o.day, 'infinity') = coalesce(d.day, 'infinity')\n            ORDER BY d.day NULLS FIRST\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "day?",
+        "type_info": "Date",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "pageviews!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "visitors!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "conversions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "revenue_cents!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e6ebbbc6a3562a55b852b3cc0842bbe0055bd1648677d65903493d5eeccf1b33"
+}
