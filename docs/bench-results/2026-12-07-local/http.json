@@ -1,0 +1,255 @@
+{
+  "aggregate": {
+    "committed_events_per_second": {
+      "max": 63596.76193270814,
+      "mean": 48270.72895642034,
+      "min": 25345.762455915166
+    },
+    "p50_ms": {
+      "max": 0.283397,
+      "mean": 0.2221884,
+      "min": 0.17681000000000002
+    },
+    "p95_ms": {
+      "max": 1.0188860000000002,
+      "mean": 0.455115,
+      "min": 0.293521
+    },
+    "p99_ms": {
+      "max": 1.03598,
+      "mean": 0.46471460000000003,
+      "min": 0.308625
+    }
+  },
+  "command": [
+    "target/debug/xtrackr",
+    "bench",
+    "--mode",
+    "http",
+    "--url",
+    "http://127.0.0.1:18790",
+    "--server-pid",
+    "1667105",
+    "--database-url",
+    "<redacted>",
+    "--postgres-container",
+    "xtrackr-bench-pg",
+    "--events",
+    "1000",
+    "--concurrency",
+    "2",
+    "--per-request",
+    "50",
+    "--seed",
+    "11",
+    "--out",
+    "docs/bench-results/2026-12-07-local/http.json"
+  ],
+  "latency_kind": "http_request",
+  "machine": {
+    "cores": 20,
+    "cpu_model": "12th Gen Intel(R) Core(TM) i9-12900K",
+    "hostname": "gigacomp",
+    "kernel": "6.18.33.2-microsoft-standard-WSL2",
+    "ram_bytes": 23084036096
+  },
+  "mode": "http",
+  "postgres_container": "xtrackr-bench-pg",
+  "postgres_memory_method": "docker stats MemUsage, usage / limit",
+  "postgresql": {
+    "fsync": "on",
+    "full_page_writes": "on",
+    "server_version": "18.7 (Debian 18.7-1.pgdg13+2)",
+    "synchronous_commit": "on",
+    "wal_sync_method": "fdatasync"
+  },
+  "requested_events_per_run": 1000,
+  "runs": [
+    {
+      "committed_events": 1000,
+      "committed_events_per_second": 62076.03233838489,
+      "elapsed_seconds": 0.016109277,
+      "latency_ms": {
+        "p50": 0.21232900000000002,
+        "p95": 0.337138,
+        "p99": 0.34536300000000003,
+        "samples": 20
+      },
+      "loadavg": {
+        "after": "6.39 5.77 4.71 6/6819 1667255",
+        "before": "6.39 5.77 4.71 3/6819 1667255"
+      },
+      "postgres_memory": {
+        "after": "56.32MiB / 21.5GiB",
+        "before": "54.97MiB / 21.5GiB"
+      },
+      "run": 1,
+      "seed": 11,
+      "xtrackr_process": {
+        "end": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.0,
+          "max_rss_bytes": 12591104,
+          "rss_bytes": 12591104
+        },
+        "idle": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.0,
+          "max_rss_bytes": 11415552,
+          "rss_bytes": 11423744
+        },
+        "run_cpu_sys_seconds": 0.0,
+        "run_cpu_user_seconds": 0.0
+      }
+    },
+    {
+      "committed_events": 1000,
+      "committed_events_per_second": 33641.36827922417,
+      "elapsed_seconds": 0.029725307,
+      "latency_ms": {
+        "p50": 0.17681000000000002,
+        "p95": 0.306643,
+        "p99": 0.310376,
+        "samples": 20
+      },
+      "loadavg": {
+        "after": "6.12 5.72 4.70 3/6799 1667322",
+        "before": "6.12 5.72 4.70 3/6798 1667321"
+      },
+      "postgres_memory": {
+        "after": "57.19MiB / 21.5GiB",
+        "before": "56.31MiB / 21.5GiB"
+      },
+      "run": 2,
+      "seed": 12,
+      "xtrackr_process": {
+        "end": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.01,
+          "max_rss_bytes": 12800000,
+          "rss_bytes": 12800000
+        },
+        "idle": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.0,
+          "max_rss_bytes": 12591104,
+          "rss_bytes": 12591104
+        },
+        "run_cpu_sys_seconds": 0.0,
+        "run_cpu_user_seconds": 0.01
+      }
+    },
+    {
+      "committed_events": 1000,
+      "committed_events_per_second": 63596.76193270814,
+      "elapsed_seconds": 0.015724071,
+      "latency_ms": {
+        "p50": 0.18688,
+        "p95": 0.293521,
+        "p99": 0.308625,
+        "samples": 20
+      },
+      "loadavg": {
+        "after": "5.79 5.66 4.69 4/6820 1667411",
+        "before": "5.79 5.66 4.69 4/6820 1667411"
+      },
+      "postgres_memory": {
+        "after": "56.68MiB / 21.5GiB",
+        "before": "57.5MiB / 21.5GiB"
+      },
+      "run": 3,
+      "seed": 13,
+      "xtrackr_process": {
+        "end": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.01,
+          "max_rss_bytes": 12926976,
+          "rss_bytes": 12926976
+        },
+        "idle": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.01,
+          "max_rss_bytes": 12804096,
+          "rss_bytes": 12804096
+        },
+        "run_cpu_sys_seconds": 0.0,
+        "run_cpu_user_seconds": 0.0
+      }
+    },
+    {
+      "committed_events": 1000,
+      "committed_events_per_second": 25345.762455915166,
+      "elapsed_seconds": 0.039454327,
+      "latency_ms": {
+        "p50": 0.283397,
+        "p95": 1.0188860000000002,
+        "p99": 1.03598,
+        "samples": 20
+      },
+      "loadavg": {
+        "after": "5.49 5.60 4.67 9/6773 1667465",
+        "before": "5.49 5.60 4.67 7/6780 1667465"
+      },
+      "postgres_memory": {
+        "after": "57.17MiB / 21.5GiB",
+        "before": "56.41MiB / 21.5GiB"
+      },
+      "run": 4,
+      "seed": 14,
+      "xtrackr_process": {
+        "end": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.02,
+          "max_rss_bytes": 13033472,
+          "rss_bytes": 13033472
+        },
+        "idle": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.01,
+          "max_rss_bytes": 12877824,
+          "rss_bytes": 12877824
+        },
+        "run_cpu_sys_seconds": 0.0,
+        "run_cpu_user_seconds": 0.01
+      }
+    },
+    {
+      "committed_events": 1000,
+      "committed_events_per_second": 56693.71977586931,
+      "elapsed_seconds": 0.017638638,
+      "latency_ms": {
+        "p50": 0.251526,
+        "p95": 0.31938700000000003,
+        "p99": 0.32322900000000004,
+        "samples": 20
+      },
+      "loadavg": {
+        "after": "5.13 5.52 4.65 3/6709 1667535",
+        "before": "5.13 5.52 4.65 3/6709 1667535"
+      },
+      "postgres_memory": {
+        "after": "56.6MiB / 21.5GiB",
+        "before": "57.18MiB / 21.5GiB"
+      },
+      "run": 5,
+      "seed": 15,
+      "xtrackr_process": {
+        "end": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.02,
+          "max_rss_bytes": 13021184,
+          "rss_bytes": 13021184
+        },
+        "idle": {
+          "cpu_sys_seconds": 0.01,
+          "cpu_user_seconds": 0.02,
+          "max_rss_bytes": 13033472,
+          "rss_bytes": 13033472
+        },
+        "run_cpu_sys_seconds": 0.0,
+        "run_cpu_user_seconds": 0.0
+      }
+    }
+  ],
+  "xtrackr_git_sha": "d651d29a144aee6b59537bba18f5498cda0a27ef"
+}
