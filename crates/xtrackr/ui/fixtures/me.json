@@ -1,7 +1,7 @@
 {
  "user": {
   "id": "u1",
-  "username": "dev",
+  "email": "dev@example.com",
   "has_password": true
  },
  "oidc_linked": false,

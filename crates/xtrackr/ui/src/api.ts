@@ -11,11 +11,11 @@ export type Config = { signup: boolean; oidc: null | { label: string; start: str
 export type Role = "owner" | "member"
 export type Workspace = { id: string; name: string; role: Role; sites: string[]; webhook: boolean }
 export type Me = {
-  user: { id: string; username: string; has_password: boolean }
+  user: { id: string; email: string; has_password: boolean }
   oidc_linked: boolean
   workspaces: Workspace[]
 }
-export type Member = { user_id: string; username: string; role: Role }
+export type Member = { user_id: string; email: string; role: Role }
 
 export type Row = { key: string; count: number }
 export type Day = { day: string; pageviews: number; visitors: number; sessions: number; conversions: number }
