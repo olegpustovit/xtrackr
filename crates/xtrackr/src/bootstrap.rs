@@ -1,0 +1,127 @@
+//! Composition: pool, ingest writer, identity, retention, HTTP server and graceful shutdown.
+use std::time::Duration;
+
+use anyhow::Context;
+use chrono::Utc;
+use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use xtrackr_core::components::event::{Ingest, IngestConfig};
+use xtrackr_core::components::identity::{IdentifierHasher, Identity};
+use xtrackr_core::components::retention;
+use xtrackr_core::db;
+
+use crate::config::Config;
+use crate::handlers::App;
+use crate::routes;
+
+const RETENTION_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub async fn serve() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let pool = db::connect(&config.database_url, config.pool)
+        .await
+        .context("connect to PostgreSQL")?;
+
+    let cancel = CancellationToken::new();
+    let tracker = TaskTracker::new();
+    // The writer is stopped only after the HTTP server has finished its in-flight requests,
+    // so nothing accepted is rejected as "closed" during shutdown.
+    let ingest_stop = CancellationToken::new();
+    let ingest = Ingest::spawn(
+        pool.clone(),
+        IngestConfig {
+            queue: config.queue,
+            batch: config.batch,
+            flush: config.flush,
+        },
+        &tracker,
+        ingest_stop.clone(),
+    );
+    let identity = Identity::new(
+        pool.clone(),
+        IdentifierHasher::new(&config.id_key),
+        config.phone_cc.clone(),
+    );
+    tracker.spawn(retention_task(
+        pool.clone(),
+        config.retention_days,
+        cancel.clone(),
+    ));
+
+    let app = App::new(&config, pool.clone(), ingest, identity, tracker.clone())?;
+    let listener = TcpListener::bind(config.addr)
+        .await
+        .with_context(|| format!("bind {}", config.addr))?;
+    tracing::info!(addr = %config.addr, sites = config.sites.len(), sha = env!("XTRACKR_BUILD_SHA"), "listening");
+
+    let shutdown = cancel.clone();
+    let served = axum::serve(listener, routes::router(app))
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                () = wait_for_signal() => tracing::info!("shutting down"),
+                () = shutdown.cancelled() => {}
+            }
+            shutdown.cancel();
+        })
+        .await;
+
+    cancel.cancel();
+    ingest_stop.cancel();
+    tracker.close();
+    if tokio::time::timeout(DRAIN_TIMEOUT, tracker.wait())
+        .await
+        .is_err()
+    {
+        tracing::warn!("background tasks did not finish within {DRAIN_TIMEOUT:?}");
+    }
+    pool.close().await;
+    served.context("HTTP server")
+}
+
+async fn wait_for_signal() {
+    let term = async {
+        match signal(SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let interrupt = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::warn!(error = %e, "cannot listen for ctrl-c");
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        () = term => {}
+        () = interrupt => {}
+    }
+}
+
+/// Purge old rows once at startup and then daily.
+async fn retention_task(pool: PgPool, days: u32, cancel: CancellationToken) {
+    let mut tick = tokio::time::interval(RETENTION_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            _ = tick.tick() => {}
+        }
+        match cancel
+            .run_until_cancelled(retention::purge(&pool, days, Utc::now()))
+            .await
+        {
+            None => return,
+            Some(Ok(deleted)) => tracing::info!(deleted, days, "retention purge"),
+            Some(Err(e)) => tracing::error!(error = %e, "retention purge failed"),
+        }
+    }
+}
