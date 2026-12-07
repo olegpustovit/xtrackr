@@ -31,6 +31,7 @@ pub struct Identity {
     pool: PgPool,
     hasher: IdentifierHasher,
     default_cc: Option<String>,
+    rehydrate: bool,
 }
 
 impl Identity {
@@ -39,7 +40,14 @@ impl Identity {
             pool,
             hasher,
             default_cc,
+            rehydrate: true,
         }
+    }
+
+    /// Skip rehydration: earlier anonymous events stay unattached. Used by the replay ablation.
+    pub fn without_rehydration(mut self) -> Self {
+        self.rehydrate = false;
+        self
     }
 
     /// Resolve raw identifiers and browsers to one customer in the workspace.
@@ -174,7 +182,7 @@ impl Identity {
             };
         };
 
-        if !browsers.is_empty() {
+        if self.rehydrate && !browsers.is_empty() {
             let since = at
                 .checked_sub_signed(TimeDelta::days(REHYDRATE_DAYS))
                 .unwrap_or(DateTime::<Utc>::MIN_UTC);

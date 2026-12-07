@@ -1,57 +1,144 @@
 # Replay xtrackr against recorded sessions
 
-Use a dedicated PostgreSQL database with the server stopped. The harness applies core migrations and refuses a database with rows in the event, order, or identity tables unless you pass `--reset`. Reset truncates those five tables and resets their sequences without cascading. Replay reuses its workspace and site registrations on repeat runs. A database advisory lock prevents overlapping replay runs. A failed replay can leave partial writes.
+The replay harness feeds OTTO-format sessions through the xtrackr core components (event ingest, order recording, identity resolution) and scores how each tracking arm links purchases to the purchaser's first earlier event. It draws one seeded set of losses and collisions per run and gives the same draws to every arm.
 
-From the repository root, set `REPLAY_DATABASE_URL` to the URL of that dedicated database and run both modes on the same input and seed.
+It measures what this simulation does with the parameter values in the config file. Those values are placeholders until each has a cited source. The results describe the model, not a real shop.
+
+## Run it
+
+Use a dedicated PostgreSQL database with no xtrackr server attached. Every run truncates `events`, `orders`, `browser_customers`, `identifiers` and `customers` in that database. A database advisory lock prevents two replays from overlapping. Example with the local dev container:
 
 ~~~sh
-mkdir -p replay-out
-for mode in fpta baseline; do
-  cargo run --release -p xtrackr -- replay --database-url "$REPLAY_DATABASE_URL" \
-    --input testdata/replay/sample.jsonl --out "replay-out/$mode.json" \
-    --mode "$mode" --reset --seed 42 --limit 20 --ts-unit ms \
-    --p-safari 0.25 --p-refuse 0.05 --p-inapp 0.10 --p-login 0.10 \
-    --p-xdomain 0.20 --p-link-carry 0.90 --webhook 3 || exit
-done
+bash scripts/dev-db.sh
+docker exec xtrackr-dev-pg psql -U xtrackr -c 'CREATE DATABASE xtrackr_replay'
+cargo build --release -p xtrackr
+./target/release/xtrackr replay run \
+  --database-url postgres://xtrackr:xtrackr@172.17.0.1:55440/xtrackr_replay \
+  --config eval/replay.json --input testdata/replay/sample.jsonl --out replay-out/sample
 ~~~
 
-For an OTTO run, use the uncompressed `train.jsonl` or `test.jsonl`. Set `--limit` to replay a prefix, or omit it to replay the entire file. Record the input checksum, xtrackr revision, PostgreSQL version, and machine when comparing results. The harness sends data directly through the core components and preserves the input timestamps.
+`--limit N` replays only the first N sessions. The output directory receives `config.json` (a copy of the config), `results.csv` and `summary.md`. The summary is also printed.
+
+### Sampling OTTO
+
+`replay sample` copies a deterministic subset of an OTTO file. It keeps a session when `SplitMix64(seed, session id) mod 1000000 < per-million`, in file order, and stops after `--sessions` kept lines. `--input -` reads standard input, for example from `unzip -p`.
+
+~~~sh
+./target/release/xtrackr replay sample --input otto-recsys-train.jsonl \
+  --out /tmp/xt-otto-10k.jsonl --seed 20260 --per-million 10000 --sessions 10000
+~~~
 
 ## Input
 
-Each UTF-8 line is one [OTTO session](https://github.com/otto-de/recsys-dataset#data-format). The harness treats each unique integer `session` as one ground-truth user. OTTO's README examples use Unix milliseconds, the default. Use `--ts-unit s` for integer Unix seconds. Events must be sorted by timestamp, with ties kept in input order. The maximum line size is 8 MiB.
+Each line is one OTTO session: `{"session":7,"events":[{"aid":12,"ts":1661200010000,"type":"clicks"}]}`. `type` is `clicks`, `carts` or `orders`. The harness treats each session as one true user. Events must be sorted by timestamp. `ts_unit` in the config says whether `ts` is milliseconds or seconds. Lines may be up to 8 MiB.
 
-~~~json
-{"session":7,"events":[{"aid":12,"ts":1661200010000,"type":"clicks"},{"aid":12,"ts":1661200020000,"type":"carts"},{"aid":12,"ts":1661200030000,"type":"orders"}]}
-~~~
+OTTO has no order IDs and no ad touches. An `orders` event is one ordered article (`aid`).
 
-To adapt another dataset, group events by a stable ground-truth user key, map each key to a unique integer `session` and each product to an integer `aid`, normalize timestamps to one unit, and stable-sort each user's events. Map product views to `clicks`, cart additions to `carts`, and distinct purchases to `orders`. Emit one JSONL record per user. Each order event is one true order, including events with identical timestamps. If the source stores multiple item rows per purchase, collapse those rows to one order event before export. OTTO has article-level order events, so the OTTO denominator counts those records. The simulated user represents an OTTO session within its observation window.
+## Purchase unit
 
-## Simulation
+`purchase_unit` sets what counts as one purchase:
 
-A per-user SplitMix64 stream draws browser family, consent, in-app visits, logins, and checkout domains. Separate streams generate client IDs and choose report order, keeping the paired modes on the same input events and random conditions. Visits split at gaps of at least 30 minutes. A handoff places the first event in-app and subsequent events in the system browser. A one-event in-app visit has no observed system-browser event.
+- `item`: every `orders` event.
+- `order`: all `orders` events of one session with the same timestamp form one generated order. The harness replays it as one order event that carries the first article.
 
-| Option | Default | Effect |
-| --- | ---: | --- |
-| `--mode` | `fpta` | Server-set cookie, link carry, and core identity resolution at login and checkout. Baseline uses script-set browser storage only. |
-| `--seed` | 0 | Run seed, combined with the user key. |
-| `--p-safari` | 0.25 | Safari probability per user. This is a placeholder for sensitivity analysis. Baseline Safari loses its system-browser ID after seven days of inactivity. In this model, the FPTA cookie survives the observed interval. |
-| `--p-refuse` | 0.05 | Consent refusal per user. Neither mode assigns that user browser or visit IDs. FPTA can still resolve the synthetic checkout email without a browser. |
-| `--p-inapp` | 0.10 | In-app handoff probability per visit. |
-| `--p-login` | 0.10 | Login probability per visit. FPTA identifies the consenting browser on the system-browser portion, or the sole event of a one-event visit. |
-| `--p-xdomain` | 0.20 | Cross-domain probability per order. Baseline gets a fresh isolated checkout ID when consent is present. FPTA carries the current browser ID. |
-| `--p-link-carry` | 0.90 | Link carry probability for FPTA in-app handoffs. |
-| `--webhook N` | omitted | Each order has a pixel report. With the flag, add a webhook and N identical webhook retries. Place the pixel at a seeded pseudo-random position among those deliveries. |
+Each run reports both `item_purchases` and `generated_orders`, whichever unit is active. Every purchase gets a random order ID that the pixel and the webhook share.
 
-The harness registers the storefront and checkout domains in one replay workspace. Cross-domain checkout events use the checkout site and model independent browser storage. Order reports use the storefront as their canonical site key so pixel and webhook deliveries deduplicate against the same order. Event names are `pageview`, `cart`, and `order`. Synthetic checkout and login emails have the form `user<id>@example.test`. Core rehydration uses its configured lookback on recorded event times.
+## World model
 
-## Results
+The world is the simulated truth for one run. It depends only on the input, the seed and the cell's parameter values. Each draw comes from a SplitMix64 stream keyed by seed, session ID and purpose. A draw is consumed whatever the probability, so two cells with the same seed share their uniform draws.
 
-The JSON records the effective settings and seed. The database URL is omitted to keep credentials out of the results. Input is streamed with bounded process memory. Ground truth lives in PostgreSQL temporary tables on a dedicated connection and is discarded when that connection closes.
+**Groups.** Each session draws five collisions against the first session of the open group: shared device, shared email, shared phone, reassigned phone and forwarded link. If it draws at least one and the group has fewer than `max_group_size` sessions, it joins the group. Otherwise it starts a new group. Members of different groups never share a browser or an identifier, so groups replay independently, up to 16 at a time. Within a group, events of all members replay in timestamp order.
 
-- **RQ1 first touch** counts true orders whose canonical order row and user's first input event have the same non-null stored customer in FPTA or stored browser in baseline. The denominator is all true orders, including drops.
-- **RQ1 event share** measures the fraction of each ordering user's input events attributed to each order's identity. It averages over that user's orders, then gives each ordering user equal weight. Missing orders and anonymous attribution contribute zero. Wrong merges count customer IDs associated with more than one true user via browser mappings, events, or orders.
-- **RQ2 deduplication** compares canonical order rows to the ground-truth order keys and counts missing keys, excess rows for known keys, and rows with unexpected keys. Webhook retry reports are expected and do not count as duplicate order rows. The JSON also includes true and persisted event counts.
-- **Throughput** divides input events by wall-clock time from input open through the database metrics. It includes connection setup, any reset, ground-truth writes, and order retries. JSON writing happens after timing. This measures the replay workload with its instrumentation.
+**Users.** Each user draws Safari, consent refusal, ad blocker and whether the ad blocker also blocks the first-party endpoint. Each user gets a random email and phone number. Neither contains the session ID. Shared email and shared or reassigned phone copy the group's first user's value. In this model a reassigned phone and a shared family phone cause the same identifier collision. They are separate parameters so each rate can carry its own source.
 
-Shares with an empty denominator are reported as JSON null. The synthetic fixture exercises the harness. Treat its results as a smoke test.
+**Devices.** A user has one device with one system browser. With a shared device, the user uses the group's first user's device and its stored IDs. Safari is a property of the device.
+
+**Visits.** A gap of at least `visit_gap_minutes` starts a visit. Each visit draws in-app, link carry and login. An in-app visit places its first event in a fresh in-app browser context and the rest in the device's system browser. With link carry, the second event's URL carries the in-app ID as `_xt`. Login happens on the first system-browser event, or on the only event of a one-event in-app visit.
+
+**Forwarded link.** A user with this collision opens their first visit through a link that carries the group's first user's stored storefront ID.
+
+**Purchases.** Each purchase draws a checkout on a separate domain, link carry to that domain, whether checkout captures email and phone, and the pixel's position among the webhook deliveries.
+
+## Arms
+
+All arms replay the same world. Each arm has its own workspace and site hosts in the database. Truth (session IDs, which user owns which event) never reaches an arm. An arm receives only events, identify calls and order reports, as the HTTP handlers would.
+
+| Arm | Config name | Browser ID | Server identity | Orders |
+| --- | --- | --- | --- | --- |
+| a. Pixel only | `pixel` | Script storage per site and browser context. Safari clears it after `safari_script_storage_days` without a visit. Ignores `_xt`. | None | Pixel only. |
+| b. Conventional | `conventional` | As pixel. | None | Pixel plus webhook with the same order ID, `webhook_retries` retries, one row per order (core upsert). No identifiers. |
+| c. FPTA | `fpta` | Server-set cookie with lifetime `server_cookie_days`, capped at `safari_server_cookie_days` on Safari. Cookie, else `_xt` link, else new. Cookie and a different link merge the two browsers. | Login and checkout call identify with browser and identifiers. Webhook resolves the customer by identifiers. Rehydration attaches the browser's anonymous events and orders from the 28 days before identification. | As conventional, and the webhook carries email and phone. |
+| d. FPTA without retroactive linking | `fpta_no_retro` | As FPTA. | As FPTA, but rehydration is off (`Identity::without_rehydration`). Only events stored after a browser is linked carry the customer. | As FPTA. |
+
+Ad blockers block the pixel arms' events and pixel. In conventional, the webhook still records the order, without a browser. The FPTA arms use a first-party endpoint, which an ad blocker blocks only with probability `p_adblock_blocks_first_party`.
+
+**Consent gate.** A user who refuses consent gets no ID in any arm. Their events are stored without a browser or visit ID, and the stored ID in that context is cleared, as the `/e` handler clears `xt_id`. No arm captures their email or phone at login, checkout or in the webhook.
+
+The harness calls the core components directly, so it skips the HTTP handlers' timestamp clamp and sends input timestamps as they are.
+
+## Parameters
+
+`eval/replay.json` holds every loss and collision parameter. The code has no default for any of them. Each entry has `value`, `source` (citation; currently a marked placeholder) and an optional `sweep` list.
+
+| Parameter | Unit | Meaning |
+| --- | --- | --- |
+| `visit_gap_minutes` | minutes | Inactivity that starts a new visit. |
+| `p_safari` | per device | Device's system browser is Safari. |
+| `safari_script_storage_days` | days | Script-set storage lifetime on Safari since the last visit (pixel arms). |
+| `server_cookie_days` | days | Server-set cookie lifetime since the last visit (FPTA arms). |
+| `safari_server_cookie_days` | days | Cap on the server-set cookie on Safari (FPTA arms). |
+| `p_refuse_consent` | per user | User refuses consent. |
+| `p_adblock` | per user | User runs an ad blocker. |
+| `p_adblock_blocks_first_party` | per ad-blocker user | The blocker also blocks the first-party endpoint. |
+| `p_inapp` | per visit | Visit starts in an in-app browser. |
+| `p_inapp_link_carry` | per visit | The in-app to system-browser handoff carries `_xt` (FPTA only). |
+| `p_login` | per visit | User logs in with email (FPTA identifies the browser). |
+| `p_checkout_domain` | per purchase | Checkout runs on a separate domain with separate storage. |
+| `p_checkout_link_carry` | per purchase | The link to the checkout domain carries `_xt` (FPTA only). |
+| `p_checkout_email` | per purchase | Checkout captures the email. |
+| `p_checkout_phone` | per purchase | Checkout captures the phone. |
+| `webhook_retries` | count | Extra identical webhook deliveries per order (non-pixel arms). |
+| `max_group_size` | count | Largest collision group. 1 disables collisions. |
+| `p_shared_device` | per session | Uses the group's first user's device. |
+| `p_shared_email` | per session | Uses the group's first user's email. |
+| `p_shared_phone` | per session | Uses the group's first user's phone (family phone). |
+| `p_reassigned_phone` | per session | Got the group's first user's phone number after reassignment. |
+| `p_forwarded_link` | per session | First visit arrives through a link forwarded by the group's first user. |
+
+Top-level settings: `purchase_unit`, `ts_unit`, `windows_days` (attribution windows; `null` is unbounded), `seeds` and `arms`.
+
+**Sweep.** The grid is the Cartesian product of all `sweep` lists, with other parameters at `value`. Each cell runs once per seed. One run replays every listed arm on the same world.
+
+## Oracle and scoring
+
+For a purchase at time `t` and a window `W`, the eligible events are the purchaser's own input events with `t - W <= ts < t`. Same-timestamp events and the purchase itself are not eligible. The target is the first eligible event, with ties broken by input order. A purchase without an eligible event counts as `no_prior` and is not scored.
+
+The server-side link for an arm: take the order row's customer if set, else its browser. The linked history is every stored event of the group with that customer (or browser) and `t - W <= ts < t`. The linked first event is the earliest of those. Each eligible purchase scores as one of:
+
+- `correct`: the linked first event is the target.
+- `wrong_other_user`: the linked first event belongs to another user.
+- `wrong_first_event`: the linked first event is the purchaser's, but not the target (a truncated history).
+- `unlinked`: no order row, no customer or browser on it, or no linked event in the window.
+- `consent_violation`: the purchaser refused consent and the purchase has a linked first event. This replaces correct or wrong.
+
+`wrong` is the sum of both wrong outcomes. `correct_mixed_history` counts correct purchases whose linked history also contains another user's events. The ad-blocker columns repeat the counts for purchases of ad-blocker users. `eligible` is the denominator for every share.
+
+## Output
+
+`results.csv` has one row per cell, seed and arm:
+
+- `cell`, `seed`, `arm`, `purchase_unit`, then every parameter value of the cell.
+- Arm-independent counts: `sessions`, `groups`, `events` (replayed), `item_purchases`, `generated_orders`, users per collision type, `refusing_purchases`, `adblock_purchases`.
+- `observed_purchases`: purchases with an order row. `order_rows`: all order rows of the arm. Equal values mean the webhook and its retries created no extra rows.
+- `consent_identity_rows`: events and order rows of refusing users that carry a browser or customer.
+- `wall_seconds`: time for the run, all arms together, including the reset and scoring.
+- Per window (`7d`, `28d`, `all`): `purchases`, `no_prior`, `eligible`, `correct`, `correct_mixed_history`, `wrong`, `wrong_other_user`, `wrong_first_event`, `unlinked`, `consent_violation`, `adblock_eligible`, `adblock_correct`, `adblock_wrong`, `adblock_unlinked`.
+
+`summary.md` lists, per cell, arm and window, the mean eligible count, the correct, wrong and unlinked shares as mean [min, max] over seeds, the total consent violations, and ad-blocker correct over eligible.
+
+## Limits
+
+- One OTTO session is one user on one device. The model has no cross-device journeys beyond shared devices.
+- Collisions only form between neighbouring sessions in input order.
+- FPTA arms attribute by customer when the order has one. Events stored before identification and outside rehydration do not join the history, even if the order's browser matches them.
+- `testdata/replay/sample.jsonl` (20 sessions) exercises the harness. Its results are a smoke test.

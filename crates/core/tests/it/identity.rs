@@ -256,6 +256,27 @@ async fn rehydrates_window_and_converges_on_retry(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn without_rehydration_links_the_browser_but_not_earlier_rows(pool: PgPool) {
+    let tenant = super::event::workspace(&pool, &["example.com"]).await;
+    let identity = identity(&pool).without_rehydration();
+    let at = Utc::now();
+    let browser = Uuid::new_v4();
+    let earlier = event(&pool, browser, at - TimeDelta::days(1), None).await;
+    order(&pool, "earlier", browser, at, None).await;
+    let resolved = identity
+        .identify(tenant, &[browser], &[(Email, "ada@example.com")], at)
+        .await
+        .unwrap();
+    assert_eq!(resolved.rehydrated, 0);
+    assert_eq!(event_customer(&pool, earlier).await, None);
+    assert_eq!(order_customer(&pool, "earlier").await, None);
+    assert_eq!(
+        identity.customer_of(tenant, browser).await.unwrap(),
+        Some(resolved.customer_id)
+    );
+}
+
+#[sqlx::test]
 async fn concurrent_overlapping_keys_converge(pool: PgPool) {
     let tenant = super::event::workspace(&pool, &["example.com"]).await;
     let identity = identity(&pool);
