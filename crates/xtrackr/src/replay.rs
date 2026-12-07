@@ -1,255 +1,754 @@
-//! Offline replay through the production components, using a dedicated database.
-mod metrics;
-mod simulation;
+//! Offline replay of OTTO sessions through the production components.
+//! Each arm writes to its own workspace in one dedicated database; ground truth stays in memory.
+mod arms;
+mod config;
+mod score;
+mod world;
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use uuid::Uuid;
 use xtrackr_core::components::{
     event::{Ingest, IngestConfig},
-    identity::{IdentifierHasher, IdentifierKind, Identity},
-    order::{self, OrderReport, OrderSource},
+    identity::{IdentifierHasher, Identity},
+    order,
 };
 
-use simulation::{Session, Step};
+use arms::{Action, Hosts};
+use config::{Arm, Cell, PurchaseUnit, SweepConfig};
+use score::{Observed, Seen, Tally, TruthEvent, TruthPurchase};
+use world::{Grouper, Session, SplitMix64, World};
 
-const SITE: &str = "replay.example.test";
-const CHECKOUT_SITE: &str = "checkout.replay.example.test";
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
-const USAGE: &str = "xtrackr replay --database-url URL --input FILE --out FILE --mode fpta|baseline [--reset] [--seed N] [--limit N] [--ts-unit ms|s] [--p-safari P] [--p-refuse P] [--p-inapp P] [--p-login P] [--p-xdomain P] [--p-link-carry P] [--webhook N]";
-
-#[derive(Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Mode {
-    Fpta,
-    Baseline,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum TimestampUnit {
-    Ms,
-    S,
-}
-
-impl TimestampUnit {
-    fn millis(self) -> i64 {
-        match self {
-            Self::Ms => 1,
-            Self::S => 1_000,
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Config {
-    #[serde(skip_serializing)]
-    database_url: String,
-    input: PathBuf,
-    out: PathBuf,
-    mode: Mode,
-    ts_unit: TimestampUnit,
-    reset: bool,
-    limit: Option<u64>,
-    seed: u64,
-    p_safari: f64,
-    p_refuse: f64,
-    p_inapp: f64,
-    p_login: f64,
-    p_xdomain: f64,
-    p_link_carry: f64,
-    webhook: Option<u32>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            database_url: String::new(),
-            input: PathBuf::new(),
-            out: PathBuf::new(),
-            mode: Mode::Fpta,
-            ts_unit: TimestampUnit::Ms,
-            reset: false,
-            limit: None,
-            seed: 0,
-            p_safari: 0.25,
-            p_refuse: 0.05,
-            p_inapp: 0.10,
-            p_login: 0.10,
-            p_xdomain: 0.20,
-            p_link_carry: 0.90,
-            webhook: None,
-        }
-    }
-}
-
-impl Config {
-    fn parse(args: &[String]) -> Result<Self> {
-        let mut config = Self::default();
-        let mut args = args.iter().map(String::as_str);
-        while let Some(flag) = args.next() {
-            if flag == "--reset" {
-                config.reset = true;
-                continue;
-            }
-            let value = args
-                .next()
-                .filter(|s| !s.starts_with("--"))
-                .with_context(|| format!("missing value for {flag}"))?;
-            match flag {
-                "--database-url" => config.database_url = value.into(),
-                "--input" => config.input = value.into(),
-                "--out" => config.out = value.into(),
-                "--mode" => {
-                    config.mode = match value {
-                        "fpta" => Mode::Fpta,
-                        "baseline" => Mode::Baseline,
-                        _ => bail!("--mode must be fpta or baseline"),
-                    }
-                }
-                "--ts-unit" => {
-                    config.ts_unit = match value {
-                        "ms" => TimestampUnit::Ms,
-                        "s" => TimestampUnit::S,
-                        _ => bail!("--ts-unit must be ms or s"),
-                    }
-                }
-                "--seed" => config.seed = value.parse().context("invalid --seed")?,
-                "--limit" => config.limit = Some(value.parse().context("invalid --limit")?),
-                "--webhook" => {
-                    let retries: u32 = value.parse().context("invalid --webhook")?;
-                    ensure!(
-                        retries <= i32::MAX as u32 - 2,
-                        "--webhook exceeds the order report counter"
-                    );
-                    config.webhook = Some(retries);
-                }
-                "--p-safari" => config.p_safari = probability(flag, value)?,
-                "--p-refuse" => config.p_refuse = probability(flag, value)?,
-                "--p-inapp" => config.p_inapp = probability(flag, value)?,
-                "--p-login" => config.p_login = probability(flag, value)?,
-                "--p-xdomain" => config.p_xdomain = probability(flag, value)?,
-                "--p-link-carry" => config.p_link_carry = probability(flag, value)?,
-                _ => bail!("unknown option {flag}"),
-            }
-        }
-        ensure!(
-            !config.database_url.is_empty()
-                && !config.input.as_os_str().is_empty()
-                && !config.out.as_os_str().is_empty(),
-            "{USAGE}"
-        );
-        Ok(config)
-    }
-}
-
-fn probability(flag: &str, value: &str) -> Result<f64> {
-    let probability: f64 = value.parse().with_context(|| format!("invalid {flag}"))?;
-    ensure!(
-        (0.0..=1.0).contains(&probability),
-        "{flag} must be in [0, 1]"
-    );
-    Ok(probability)
-}
+/// Sessions per scoring batch: bounds memory and database round trips.
+const BATCH_SESSIONS: u64 = 1024;
+const USAGE: &str =
+    "xtrackr replay run --database-url URL --config FILE --input FILE --out DIR [--limit N]
+xtrackr replay sample --input FILE|- --out FILE --seed N --per-million N --sessions N";
 
 pub async fn run(args: &[String]) -> Result<()> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    let config = Config::parse(args)?;
-    let start = Instant::now();
-    let input = File::open(&config.input).context("open replay input")?;
-    if let Ok(output) = config.out.canonicalize() {
-        ensure!(
-            config.input.canonicalize()? != output,
-            "--out must differ from --input"
-        );
-    }
-    let pool = xtrackr_core::db::connect(&config.database_url, 4)
-        .await
-        .context("connect replay database")?;
-    let (mut truth, tenant_id) = metrics::Truth::prepare(&pool, config.reset).await?;
-    let tracker = TaskTracker::new();
-    let cancel = CancellationToken::new();
-    let ingest = Ingest::spawn(
-        pool.clone(),
-        IngestConfig {
-            queue: 4096,
-            batch: 256,
-            flush: Duration::from_millis(25),
-        },
-        &tracker,
-        cancel.clone(),
-    );
-    let identity = Identity::new(
-        pool.clone(),
-        IdentifierHasher::new(b"xtrackr-replay-synthetic-v1"),
-        None,
-    );
-
-    let (send, mut receive) = mpsc::channel(1);
-    let limit = config.limit;
-    let reader = tokio::task::spawn_blocking(move || read_sessions(input, limit, send));
-    let replayed = async {
-        while let Some((line, session)) = receive.recv().await {
-            let user = session.session;
-            let steps = simulation::simulate(&config, session)
-                .with_context(|| format!("simulate line {line}, session {user}"))?;
-            truth
-                .remember(user, &steps)
+    let rest = args.get(1..).unwrap_or_default();
+    match args.first().map(String::as_str) {
+        Some("run") => sweep(&flags(rest)?).await,
+        Some("sample") => {
+            let flags = flags(rest)?;
+            tokio::task::spawn_blocking(move || sample(&flags))
                 .await
-                .with_context(|| format!("store truth for session {user}"))?;
-            replay_session(&pool, &ingest, &identity, tenant_id, &config, user, steps)
-                .await
-                .with_context(|| format!("replay session {user}"))?;
+                .context("join sampler")?
         }
-        ingest.flush().await?;
-        Ok::<(), anyhow::Error>(())
+        _ => {
+            println!("{USAGE}");
+            Ok(())
+        }
     }
-    .await;
-    drop(receive);
-    cancel.cancel();
-    tracker.close();
-    tracker.wait().await;
-    let read = reader.await;
-    replayed?;
-    let sessions = read.context("join replay input reader")??;
-    let metrics = truth.measure(tenant_id, config.mode).await?;
-    let wall_seconds = start.elapsed().as_secs_f64();
-    let output = serde_json::json!({
-        "config": config,
-        "sessions": sessions,
-        "metrics": metrics,
-        "wall_seconds": wall_seconds,
-        "events_per_second": metrics.true_events as f64 / wall_seconds,
-    });
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let file = File::create(&config.out).context("create replay results")?;
-        let mut output_file = std::io::BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut output_file, &output)?;
-        use std::io::Write;
-        writeln!(output_file)?;
-        output_file.flush()?;
-        Ok(())
-    })
-    .await
-    .context("join replay results writer")??;
+}
+
+fn flags(args: &[String]) -> Result<HashMap<String, String>> {
+    let mut flags = HashMap::new();
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        let name = flag
+            .strip_prefix("--")
+            .with_context(|| format!("unexpected argument {flag}; {USAGE}"))?;
+        let value = args
+            .next()
+            .with_context(|| format!("missing value for {flag}"))?;
+        flags.insert(name.to_owned(), value.clone());
+    }
+    Ok(flags)
+}
+
+fn required<'a>(flags: &'a HashMap<String, String>, name: &str) -> Result<&'a str> {
+    flags
+        .get(name)
+        .map(String::as_str)
+        .with_context(|| format!("--{name} is required; {USAGE}"))
+}
+
+fn number<T: std::str::FromStr>(flags: &HashMap<String, String>, name: &str) -> Result<T> {
+    required(flags, name)?
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid --{name}"))
+}
+
+/// Copy the first `sessions` input lines whose session ID hashes below the rate.
+fn sample(flags: &HashMap<String, String>) -> Result<()> {
+    let input = required(flags, "input")?;
+    let out = PathBuf::from(required(flags, "out")?);
+    let seed: u64 = number(flags, "seed")?;
+    let per_million: u64 = number(flags, "per-million")?;
+    let wanted: u64 = number(flags, "sessions")?;
+    ensure!(
+        per_million <= 1_000_000,
+        "--per-million must be at most 1000000"
+    );
+    let reader: Box<dyn Read> = if input == "-" {
+        Box::new(std::io::stdin().lock())
+    } else {
+        ensure!(Path::new(input) != out, "--out must differ from --input");
+        Box::new(File::open(input).context("open sample input")?)
+    };
+    let mut reader = BufReader::with_capacity(1 << 20, reader);
+    let mut writer = std::io::BufWriter::new(File::create(&out).context("create sample")?);
+    #[derive(serde::Deserialize)]
+    struct Key {
+        session: i64,
+    }
+    let (mut line, mut read, mut kept) = (String::new(), 0_u64, 0_u64);
+    while kept < wanted {
+        line.clear();
+        if reader.read_line(&mut line).context("read sample input")? == 0 {
+            break;
+        }
+        read += 1;
+        let key: Key = serde_json::from_str(&line).with_context(|| format!("parse line {read}"))?;
+        if SplitMix64::keyed(seed, key.session, 0).next() % 1_000_000 < per_million {
+            writer.write_all(line.as_bytes())?;
+            if !line.ends_with('\n') {
+                writer.write_all(b"\n")?;
+            }
+            kept += 1;
+        }
+    }
+    writer.flush()?;
+    println!("read {read} sessions, kept {kept}");
     Ok(())
 }
 
-fn read_sessions(
-    file: File,
-    limit: Option<u64>,
-    send: mpsc::Sender<(u64, Session)>,
-) -> Result<u64> {
+/// Groups share no browser or identifier, so this many replay concurrently.
+const CONCURRENT_GROUPS: usize = 16;
+
+#[derive(Clone)]
+struct Server {
+    pool: PgPool,
+    ingest: Ingest,
+    retro: Identity,
+    no_retro: Identity,
+    tenants: HashMap<Arm, i64>,
+}
+
+struct Runner {
+    server: Server,
+    /// One writer per concurrent group, so an identify call only waits for its own events.
+    ingests: Vec<Ingest>,
+    // Holds the advisory lock for the whole sweep.
+    _lock: PgConnection,
+}
+
+impl Runner {
+    async fn new(
+        pool: &PgPool,
+        tracker: &TaskTracker,
+        cancel: &CancellationToken,
+        hasher: IdentifierHasher,
+    ) -> Result<Self> {
+        let (lock, tenants) = prepare(pool).await?;
+        let ingests: Vec<Ingest> = (0..CONCURRENT_GROUPS)
+            .map(|_| {
+                let config = IngestConfig {
+                    queue: 1024,
+                    batch: 256,
+                    flush: Duration::from_millis(25),
+                };
+                Ingest::spawn(pool.clone(), config, tracker, cancel.clone())
+            })
+            .collect();
+        Ok(Self {
+            server: Server {
+                pool: pool.clone(),
+                ingest: ingests[0].clone(),
+                retro: Identity::new(pool.clone(), hasher.clone(), None),
+                no_retro: Identity::new(pool.clone(), hasher, None).without_rehydration(),
+                tenants,
+            },
+            ingests,
+            _lock: lock,
+        })
+    }
+
+    async fn flush(&self) -> Result<()> {
+        for ingest in &self.ingests {
+            ingest.flush().await?;
+        }
+        Ok(())
+    }
+}
+
+/// Counts that do not depend on the arm.
+#[derive(Default)]
+struct WorldCounts {
+    sessions: u64,
+    groups: u64,
+    events: u64,
+    item_purchases: u64,
+    generated_orders: u64,
+    shared_device_users: u64,
+    shared_email_users: u64,
+    shared_phone_users: u64,
+    reassigned_phone_users: u64,
+    forwarded_link_users: u64,
+    refusing_purchases: u64,
+    adblock_purchases: u64,
+}
+
+#[derive(Default)]
+struct ArmCounts {
+    windows: Vec<Tally>,
+    observed_purchases: u64,
+    order_rows: i64,
+    consent_identity_rows: u64,
+}
+
+struct GroupTruth {
+    events: Vec<TruthEvent>,
+    purchases: Vec<TruthPurchase>,
+    refused_events: Vec<Uuid>,
+}
+
+async fn sweep(flags: &HashMap<String, String>) -> Result<()> {
+    let config_path = required(flags, "config")?;
+    let config_json = std::fs::read_to_string(config_path).context("read replay config")?;
+    let config = SweepConfig::parse(&config_json)?;
+    let input = PathBuf::from(required(flags, "input")?);
+    let out = PathBuf::from(required(flags, "out")?);
+    let limit: Option<u64> = flags
+        .get("limit")
+        .map(|value| value.parse().context("invalid --limit"))
+        .transpose()?;
+    std::fs::create_dir_all(&out).context("create output directory")?;
+    std::fs::write(out.join("config.json"), &config_json)?;
+
+    let pool = xtrackr_core::db::connect(
+        required(flags, "database-url")?,
+        CONCURRENT_GROUPS as u32 + 4,
+    )
+    .await
+    .context("connect replay database")?;
+    let tracker = TaskTracker::new();
+    let cancel = CancellationToken::new();
+    let hasher = IdentifierHasher::new(b"xtrackr-replay-synthetic-v1");
+    let result = async {
+        let runner = Runner::new(&pool, &tracker, &cancel, hasher).await?;
+        let cells = config.cells();
+        let mut csv = header(&config, &cells);
+        let mut results = Vec::new();
+        for (index, cell) in cells.iter().enumerate() {
+            for &seed in &config.seeds {
+                let start = Instant::now();
+                let (counts, arms) = runner
+                    .replay(&config, cell, seed, &input, limit)
+                    .await
+                    .with_context(|| format!("cell {index}, seed {seed}"))?;
+                let wall = start.elapsed().as_secs_f64();
+                for (arm, arm_counts) in config.arms.iter().zip(&arms) {
+                    csv.push_str(&row(
+                        &config, index, cell, seed, *arm, &counts, arm_counts, wall,
+                    ));
+                }
+                eprintln!(
+                    "cell {index} seed {seed}: {} sessions, {} events, {wall:.1} s",
+                    counts.sessions, counts.events
+                );
+                results.push((index, arms));
+            }
+        }
+        let summary = summary(&config, &cells, &results);
+        std::fs::write(out.join("results.csv"), csv)?;
+        std::fs::write(out.join("summary.md"), &summary)?;
+        print!("{summary}");
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    cancel.cancel();
+    tracker.close();
+    tracker.wait().await;
+    result
+}
+
+/// Lock the database and register one workspace with two sites per arm.
+async fn prepare(pool: &PgPool) -> Result<(PgConnection, HashMap<Arm, i64>)> {
+    let mut lock = pool.acquire().await?.detach();
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(730196213566726191)")
+        .fetch_one(&mut lock)
+        .await?;
+    ensure!(locked, "another replay is using this database");
+    let mut tenants = HashMap::new();
+    for arm in [Arm::Pixel, Arm::Conventional, Arm::Fpta, Arm::FptaNoRetro] {
+        let hosts = Hosts::of(arm);
+        let name = format!("Replay {}", arm.name());
+        let mut tx = lock.begin().await?;
+        let tenant_id = sqlx::query_scalar!(
+            r#"WITH existing AS (
+                SELECT t.id FROM sites s JOIN tenants t ON t.id = s.tenant_id
+                WHERE s.host = $1 AND t.name = $2
+            ), created AS (
+                INSERT INTO tenants (name, created_at)
+                SELECT $2, now() WHERE NOT EXISTS (SELECT 1 FROM existing)
+                RETURNING id
+            )
+            SELECT id AS "id!" FROM existing UNION ALL SELECT id FROM created"#,
+            hosts.store,
+            name,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let host_list = [hosts.store.as_str(), hosts.checkout.as_str()];
+        sqlx::query!(
+            "INSERT INTO sites (host, tenant_id, created_at)
+             SELECT host, $1, now() FROM unnest($2::text[]) AS host
+             ON CONFLICT (host) DO NOTHING",
+            tenant_id,
+            &host_list as _,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let registered = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM sites WHERE tenant_id = $1 AND host = ANY($2)"#,
+            tenant_id,
+            &host_list as _,
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(
+            registered == 2,
+            "replay sites belong to a different workspace"
+        );
+        tx.commit().await?;
+        tenants.insert(arm, tenant_id);
+    }
+    Ok((lock, tenants))
+}
+
+impl Runner {
+    async fn replay(
+        &self,
+        config: &SweepConfig,
+        cell: &Cell,
+        seed: u64,
+        input: &Path,
+        limit: Option<u64>,
+    ) -> Result<(WorldCounts, Vec<ArmCounts>)> {
+        let server = &self.server;
+        self.flush().await?;
+        sqlx::query(
+            "TRUNCATE TABLE events, orders, browser_customers, identifiers, customers RESTART IDENTITY",
+        )
+        .execute(&server.pool)
+        .await
+        .context("reset replay tables")?;
+        let losses = &cell.losses;
+        let mut counts = WorldCounts::default();
+        let mut arms: Vec<ArmCounts> = config
+            .arms
+            .iter()
+            .map(|_| ArmCounts {
+                windows: vec![Tally::default(); config.windows_days.len()],
+                ..ArmCounts::default()
+            })
+            .collect();
+        let file = File::open(input).context("open replay input")?;
+        let (send, mut receive) = mpsc::channel(64);
+        let reader = tokio::task::spawn_blocking(move || read_sessions(file, limit, send));
+        let mut grouper = Grouper::new(seed);
+        let mut batch = Vec::new();
+        let mut batch_sessions = 0;
+        let mut running = tokio::task::JoinSet::new();
+        let replayed = async {
+            loop {
+                let next = receive.recv().await;
+                let done = next.is_none();
+                let group = match next {
+                    Some(session) => grouper.push(session, losses),
+                    None => std::mem::replace(&mut grouper, Grouper::new(seed)).finish(),
+                };
+                if let Some(members) = group {
+                    batch_sessions += members.len() as u64;
+                    let world = world::realise(
+                        members,
+                        losses,
+                        seed,
+                        config.purchase_unit,
+                        config.ts_unit,
+                    )?;
+                    batch.push(truth(&world, &mut counts));
+                    if running.len() >= CONCURRENT_GROUPS
+                        && let Some(joined) = running.join_next().await
+                    {
+                        joined.context("join replay group")??;
+                    }
+                    let mut server = server.clone();
+                    server.ingest =
+                        self.ingests[counts.groups as usize % self.ingests.len()].clone();
+                    let (arm_list, losses) = (config.arms.clone(), losses.clone());
+                    running.spawn(async move {
+                        for arm in arm_list {
+                            server
+                                .apply(arm, arms::project(arm, &world, &losses, seed))
+                                .await?;
+                        }
+                        Ok::<(), anyhow::Error>(())
+                    });
+                }
+                if batch_sessions >= BATCH_SESSIONS || (done && !batch.is_empty()) {
+                    while let Some(joined) = running.join_next().await {
+                        joined.context("join replay group")??;
+                    }
+                    self.flush().await?;
+                    server.score(config, &mut batch, &mut arms).await?;
+                    batch_sessions = 0;
+                }
+                if done {
+                    break;
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        drop(receive);
+        let read = reader.await.context("join replay input reader")?;
+        replayed?;
+        counts.sessions = read?;
+        for (arm, arm_counts) in config.arms.iter().zip(&mut arms) {
+            arm_counts.order_rows = sqlx::query_scalar!(
+                r#"SELECT count(*) AS "count!" FROM orders WHERE site = $1"#,
+                Hosts::of(*arm).store
+            )
+            .fetch_one(&server.pool)
+            .await?;
+        }
+        Ok((counts, arms))
+    }
+}
+
+impl Server {
+    async fn apply(&self, arm: Arm, actions: Vec<Action>) -> Result<()> {
+        let tenant = self.tenants[&arm];
+        let identity = if arm == Arm::FptaNoRetro {
+            &self.no_retro
+        } else {
+            &self.retro
+        };
+        for action in actions {
+            match action {
+                Action::Event(event) => self.ingest.submit(event).await?,
+                Action::Identify {
+                    browsers,
+                    identifiers,
+                    at,
+                } => {
+                    self.ingest.flush().await?;
+                    let borrowed: Vec<_> =
+                        identifiers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                    identity.identify(tenant, &browsers, &borrowed, at).await?;
+                }
+                Action::Order {
+                    mut report,
+                    identifiers,
+                } => {
+                    if !identifiers.is_empty() {
+                        let borrowed: Vec<_> =
+                            identifiers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                        report.customer_id = Some(
+                            identity
+                                .identify(tenant, &[], &borrowed, report.at)
+                                .await?
+                                .customer_id,
+                        );
+                    }
+                    order::record(&self.pool, &report).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn score(
+        &self,
+        config: &SweepConfig,
+        batch: &mut Vec<GroupTruth>,
+        arms: &mut [ArmCounts],
+    ) -> Result<()> {
+        let windows: Vec<Option<i64>> = config
+            .windows_days
+            .iter()
+            .map(|days| days.map(|days| i64::from(days) * 86_400_000))
+            .collect();
+        for (&arm, counts) in config.arms.iter().zip(arms.iter_mut()) {
+            let client_ids: Vec<Uuid> = batch
+                .iter()
+                .flat_map(|group| &group.events)
+                .map(|event| arms::client_id(arm, event.client_id))
+                .collect();
+            let order_ids: Vec<String> = batch
+                .iter()
+                .flat_map(|group| &group.purchases)
+                .map(|purchase| purchase.order_id.clone())
+                .collect();
+            let mut observed = Observed::default();
+            for row in sqlx::query!(
+                "SELECT client_id, browser_id, customer_id FROM events WHERE client_id = ANY($1)",
+                &client_ids,
+            )
+            .fetch_all(&self.pool)
+            .await?
+            {
+                observed.events.insert(
+                    arms::client_id(arm, row.client_id),
+                    Seen {
+                        browser: row.browser_id,
+                        customer: row.customer_id,
+                    },
+                );
+            }
+            for row in sqlx::query!(
+                "SELECT order_id, browser_id, customer_id FROM orders WHERE site = $1 AND order_id = ANY($2)",
+                Hosts::of(arm).store,
+                &order_ids,
+            )
+            .fetch_all(&self.pool)
+            .await?
+            {
+                observed.orders.insert(
+                    row.order_id,
+                    Seen {
+                        browser: row.browser_id,
+                        customer: row.customer_id,
+                    },
+                );
+            }
+            for group in batch.iter() {
+                for purchase in &group.purchases {
+                    let row = observed.orders.get(&purchase.order_id);
+                    counts.observed_purchases += u64::from(row.is_some());
+                    counts.consent_identity_rows +=
+                        u64::from(!purchase.consent && row.is_some_and(|seen| seen.identified()));
+                    for (tally, window) in counts.windows.iter_mut().zip(&windows) {
+                        let outcome = score::score(&group.events, purchase, &observed, *window);
+                        tally.add(purchase, &outcome);
+                    }
+                }
+                counts.consent_identity_rows += group
+                    .refused_events
+                    .iter()
+                    .filter(|id| {
+                        observed
+                            .events
+                            .get(id)
+                            .is_some_and(|seen| seen.identified())
+                    })
+                    .count() as u64;
+            }
+        }
+        batch.clear();
+        Ok(())
+    }
+}
+
+/// The oracle's view of one group, and the arm-independent counts.
+fn truth(world: &World, counts: &mut WorldCounts) -> GroupTruth {
+    counts.groups += 1;
+    counts.events += world.steps.len() as u64;
+    counts.item_purchases += world.item_purchases;
+    counts.generated_orders += world.generated_orders;
+    for user in &world.users {
+        let c = user.collisions;
+        counts.shared_device_users += u64::from(c.device);
+        counts.shared_email_users += u64::from(c.email);
+        counts.shared_phone_users += u64::from(c.phone);
+        counts.reassigned_phone_users += u64::from(c.reassigned_phone);
+        counts.forwarded_link_users += u64::from(c.forwarded_link);
+    }
+    let mut truth = GroupTruth {
+        events: Vec::with_capacity(world.steps.len()),
+        purchases: Vec::new(),
+        refused_events: Vec::new(),
+    };
+    for step in &world.steps {
+        let user = &world.users[step.user];
+        let ts = step.ts.timestamp_millis();
+        truth.events.push(TruthEvent {
+            client_id: step.client_id,
+            user: user.session,
+            ts,
+        });
+        if !user.consent {
+            truth.refused_events.push(step.client_id);
+        }
+        if let Some(purchase) = &step.purchase {
+            counts.refusing_purchases += u64::from(!user.consent);
+            counts.adblock_purchases += u64::from(user.adblock);
+            truth.purchases.push(TruthPurchase {
+                order_id: purchase.order_id.clone(),
+                user: user.session,
+                ts,
+                consent: user.consent,
+                adblock: user.adblock,
+            });
+        }
+    }
+    truth
+}
+
+fn window_label(days: Option<u32>) -> String {
+    days.map_or_else(|| "all".to_owned(), |days| format!("{days}d"))
+}
+
+const WORLD_COLUMNS: [&str; 12] = [
+    "sessions",
+    "groups",
+    "events",
+    "item_purchases",
+    "generated_orders",
+    "shared_device_users",
+    "shared_email_users",
+    "shared_phone_users",
+    "reassigned_phone_users",
+    "forwarded_link_users",
+    "refusing_purchases",
+    "adblock_purchases",
+];
+
+fn header(config: &SweepConfig, cells: &[Cell]) -> String {
+    let mut columns: Vec<String> = ["cell", "seed", "arm", "purchase_unit"]
+        .map(String::from)
+        .to_vec();
+    columns.extend(cells[0].values.keys().cloned());
+    columns.extend(WORLD_COLUMNS.map(String::from));
+    columns.extend(
+        [
+            "observed_purchases",
+            "order_rows",
+            "consent_identity_rows",
+            "wall_seconds",
+        ]
+        .map(String::from),
+    );
+    for days in &config.windows_days {
+        let label = window_label(*days);
+        columns.extend(Tally::COLUMNS.iter().map(|name| format!("{name}_{label}")));
+    }
+    columns.join(",") + "\n"
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row(
+    config: &SweepConfig,
+    index: usize,
+    cell: &Cell,
+    seed: u64,
+    arm: Arm,
+    counts: &WorldCounts,
+    arm_counts: &ArmCounts,
+    wall: f64,
+) -> String {
+    let unit = match config.purchase_unit {
+        PurchaseUnit::Item => "item",
+        PurchaseUnit::Order => "order",
+    };
+    let mut fields: Vec<String> = vec![
+        index.to_string(),
+        seed.to_string(),
+        arm.name().into(),
+        unit.into(),
+    ];
+    fields.extend(cell.values.values().map(f64::to_string));
+    fields.extend(
+        [
+            counts.sessions,
+            counts.groups,
+            counts.events,
+            counts.item_purchases,
+            counts.generated_orders,
+            counts.shared_device_users,
+            counts.shared_email_users,
+            counts.shared_phone_users,
+            counts.reassigned_phone_users,
+            counts.forwarded_link_users,
+            counts.refusing_purchases,
+            counts.adblock_purchases,
+            arm_counts.observed_purchases,
+        ]
+        .map(|value| value.to_string()),
+    );
+    fields.push(arm_counts.order_rows.to_string());
+    fields.push(arm_counts.consent_identity_rows.to_string());
+    fields.push(format!("{wall:.3}"));
+    for tally in &arm_counts.windows {
+        fields.extend(tally.values().map(|value| value.to_string()));
+    }
+    fields.join(",") + "\n"
+}
+
+/// Per cell, arm and window: shares of eligible purchases across seeds (mean, min, max).
+fn summary(config: &SweepConfig, cells: &[Cell], results: &[(usize, Vec<ArmCounts>)]) -> String {
+    let swept = config.swept();
+    let mut text = format!(
+        "# Replay summary\n\nSeeds: {:?}. Purchase unit: {}. Eligible and no prior are means per run. Shares are of eligible purchases, mean over seeds with [min, max]. Consent violations and ad-blocker counts are sums over seeds.\n\n",
+        config.seeds,
+        match config.purchase_unit {
+            PurchaseUnit::Item => "ordered item",
+            PurchaseUnit::Order => "generated order",
+        }
+    );
+    text.push_str("| cell | swept | arm | window | eligible | no prior | correct | wrong | unlinked | consent violations | adblock correct/eligible |\n");
+    text.push_str("|---|---|---|---|---:|---:|---|---|---|---:|---:|\n");
+    for (index, cell) in cells.iter().enumerate() {
+        let label: Vec<String> = swept
+            .iter()
+            .map(|name| format!("{name}={}", cell.values[*name]))
+            .collect();
+        for (position, arm) in config.arms.iter().enumerate() {
+            for (window, days) in config.windows_days.iter().enumerate() {
+                let tallies: Vec<&Tally> = results
+                    .iter()
+                    .filter(|(cell, _)| *cell == index)
+                    .map(|(_, arms)| &arms[position].windows[window])
+                    .collect();
+                let share = |part: fn(&Tally) -> u64| {
+                    let shares: Vec<f64> = tallies
+                        .iter()
+                        .filter(|tally| tally.eligible > 0)
+                        .map(|tally| part(tally) as f64 / tally.eligible as f64)
+                        .collect();
+                    if shares.is_empty() {
+                        return "n/a".to_owned();
+                    }
+                    let mean = shares.iter().sum::<f64>() / shares.len() as f64;
+                    let min = shares.iter().copied().fold(f64::INFINITY, f64::min);
+                    let max = shares.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    format!("{mean:.3} [{min:.3}, {max:.3}]")
+                };
+                let sum = |part: fn(&Tally) -> u64| tallies.iter().map(|t| part(t)).sum::<u64>();
+                let runs = tallies.len().max(1) as f64;
+                text.push_str(&format!(
+                    "| {index} | {} | {} | {} | {:.1} | {:.1} | {} | {} | {} | {} | {}/{} |\n",
+                    label.join(" "),
+                    arm.name(),
+                    window_label(*days),
+                    sum(|t| t.eligible) as f64 / runs,
+                    sum(|t| t.no_prior) as f64 / runs,
+                    share(|t| t.correct),
+                    share(Tally::wrong),
+                    share(|t| t.unlinked),
+                    sum(|t| t.consent_violation),
+                    sum(|t| t.adblock_correct),
+                    sum(|t| t.adblock_eligible),
+                ));
+            }
+        }
+    }
+    text
+}
+
+fn read_sessions(file: File, limit: Option<u64>, send: mpsc::Sender<Session>) -> Result<u64> {
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let mut sessions = 0;
@@ -270,94 +769,76 @@ fn read_sessions(
         );
         let session =
             serde_json::from_str(&line).with_context(|| format!("parse line {number}"))?;
-        if send.blocking_send((number, session)).is_err() {
-            break;
+        if send.blocking_send(session).is_err() {
+            bail!("replay stopped before the input ended");
         }
         sessions += 1;
     }
     Ok(sessions)
 }
 
-async fn replay_session(
-    pool: &PgPool,
-    ingest: &Ingest,
-    identity: &Identity,
-    tenant_id: i64,
-    config: &Config,
-    user: i64,
-    steps: Vec<Step>,
-) -> Result<()> {
-    let email = format!("user{user}@example.test");
-    let identifiers = [(IdentifierKind::Email, email.as_str())];
-    for Step {
-        event,
-        login,
-        pixel_index,
-    } in steps
-    {
-        if let Some(order_id) = &event.order_id {
-            if let Some(browser) = login {
-                ingest.flush().await?;
-                identity
-                    .identify(tenant_id, &[browser], &identifiers, event.ts)
-                    .await?;
-            }
-            let customer_id = if config.mode == Mode::Fpta {
-                ingest.flush().await?;
-                Some(
-                    identity
-                        .identify(
-                            tenant_id,
-                            event.browser_id.as_slice(),
-                            &identifiers,
-                            event.ts,
-                        )
-                        .await?
-                        .customer_id,
-                )
-            } else {
-                None
-            };
-            let mut report = OrderReport {
-                site: SITE.into(),
-                order_id: order_id.clone(),
-                source: OrderSource::Pixel,
-                at: event.ts,
-                browser_id: event.browser_id,
-                customer_id,
-                path: Some(event.path.clone()),
-                value_cents: None,
-                currency: None,
-                referrer: None,
-                utm_source: None,
-                utm_medium: None,
-                utm_campaign: None,
-            };
-            ingest.submit(event).await?;
-            let reports = config.webhook.map_or(1, |retries| retries + 2);
-            let pixel_browser = report.browser_id;
-            let pixel_path = report.path.take();
-            for index in 0..reports {
-                let pixel = index == pixel_index;
-                report.source = if pixel {
-                    OrderSource::Pixel
-                } else {
-                    OrderSource::Webhook
-                };
-                report.browser_id = if pixel { pixel_browser } else { None };
-                report.path = if pixel { pixel_path.clone() } else { None };
-                order::record(pool, &report).await?;
-            }
-        } else {
-            let at = event.ts;
-            ingest.submit(event).await?;
-            if let Some(browser) = login {
-                ingest.flush().await?;
-                identity
-                    .identify(tenant_id, &[browser], &identifiers, at)
-                    .await?;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn replay_sample(pool: PgPool, refuse: f64) -> Result<(SweepConfig, Vec<ArmCounts>)> {
+        let mut config = SweepConfig::parse(include_str!("../../../eval/replay.json"))?;
+        // Every collision on, so a refusing user shares devices, emails, phones and links.
+        for (name, value) in [
+            ("p_refuse_consent", refuse),
+            ("p_shared_device", 1.0),
+            ("p_shared_email", 1.0),
+            ("p_shared_phone", 1.0),
+            ("p_forwarded_link", 1.0),
+            ("p_login", 1.0),
+            ("p_inapp", 0.5),
+            ("p_adblock", 0.0),
+        ] {
+            let parameter = config.parameters.get_mut(name).context(name)?;
+            parameter.value = value;
+            parameter.sweep.clear();
+        }
+        let cells = config.cells();
+        let tracker = TaskTracker::new();
+        let cancel = CancellationToken::new();
+        let runner = Runner::new(&pool, &tracker, &cancel, IdentifierHasher::new(b"test")).await?;
+        let input =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/replay/sample.jsonl");
+        let (counts, arms) = runner.replay(&config, &cells[0], 1, &input, None).await?;
+        assert_eq!(counts.sessions, 20);
+        assert!(counts.groups < 20);
+        cancel.cancel();
+        Ok((config, arms))
+    }
+
+    /// Refusing users, with every collision drawn, produce no stored identity and no link.
+    #[sqlx::test(migrator = "xtrackr_core::db::MIGRATOR")]
+    async fn consent_gate_holds_end_to_end(pool: PgPool) -> Result<()> {
+        let (config, arms) = replay_sample(pool, 1.0).await?;
+        for (arm, counts) in config.arms.iter().zip(&arms) {
+            assert_eq!(counts.consent_identity_rows, 0, "{arm:?}");
+            for tally in &counts.windows {
+                assert_eq!(tally.consent_violation, 0, "{arm:?}");
+                assert_eq!(tally.correct + tally.wrong(), 0, "{arm:?}");
+                assert!(tally.eligible > 0);
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    /// The same sample with consent links purchases in FPTA, and shared identifiers make
+    /// some links wrong.
+    #[sqlx::test(migrator = "xtrackr_core::db::MIGRATOR")]
+    async fn consenting_users_are_linked_and_collisions_mislink(pool: PgPool) -> Result<()> {
+        let (config, arms) = replay_sample(pool, 0.0).await?;
+        let fpta = config
+            .arms
+            .iter()
+            .position(|arm| *arm == Arm::Fpta)
+            .context("fpta arm")?;
+        let unbounded = &arms[fpta].windows[config.windows_days.len() - 1];
+        assert!(unbounded.correct > 0);
+        assert!(unbounded.wrong_other_user > 0);
+        Ok(())
+    }
 }

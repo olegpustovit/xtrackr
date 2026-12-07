@@ -1,0 +1,114 @@
+{
+  "purchase_unit": "item",
+  "ts_unit": "ms",
+  "windows_days": [
+    7,
+    28,
+    null
+  ],
+  "seeds": [
+    1,
+    2,
+    3
+  ],
+  "arms": [
+    "pixel",
+    "conventional",
+    "fpta",
+    "fpta_no_retro"
+  ],
+  "parameters": {
+    "visit_gap_minutes": {
+      "value": 30,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_safari": {
+      "value": 0.25,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "safari_script_storage_days": {
+      "value": 7,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "server_cookie_days": {
+      "value": 400,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "safari_server_cookie_days": {
+      "value": 400,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_refuse_consent": {
+      "value": 0.05,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_adblock": {
+      "value": 0.25,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_adblock_blocks_first_party": {
+      "value": 0,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_inapp": {
+      "value": 0.1,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_inapp_link_carry": {
+      "value": 0.9,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_login": {
+      "value": 0.1,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_checkout_domain": {
+      "value": 0.2,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_checkout_link_carry": {
+      "value": 1,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_checkout_email": {
+      "value": 1,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_checkout_phone": {
+      "value": 0.5,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "webhook_retries": {
+      "value": 3,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "max_group_size": {
+      "value": 4,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_shared_device": {
+      "value": 0.02,
+      "source": "PLACEHOLDER: no source yet, value not calibrated",
+      "sweep": [
+        0,
+        0.05
+      ]
+    },
+    "p_shared_email": {
+      "value": 0.02,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_shared_phone": {
+      "value": 0.01,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_reassigned_phone": {
+      "value": 0.005,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    },
+    "p_forwarded_link": {
+      "value": 0.01,
+      "source": "PLACEHOLDER: no source yet, value not calibrated"
+    }
+  }
+}

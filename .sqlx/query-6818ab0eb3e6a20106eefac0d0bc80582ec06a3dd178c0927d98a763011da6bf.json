@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH existing AS (\n                SELECT t.id FROM sites s JOIN tenants t ON t.id = s.tenant_id\n                WHERE s.host = $1 AND t.name = $2\n            ), created AS (\n                INSERT INTO tenants (name, created_at)\n                SELECT $2, now() WHERE NOT EXISTS (SELECT 1 FROM existing)\n                RETURNING id\n            )\n            SELECT id AS \"id!\" FROM existing UNION ALL SELECT id FROM created",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6818ab0eb3e6a20106eefac0d0bc80582ec06a3dd178c0927d98a763011da6bf"
+}
