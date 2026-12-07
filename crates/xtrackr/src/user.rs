@@ -9,11 +9,11 @@ use xtrackr_core::db;
 use crate::config;
 
 const USAGE: &str =
-    "usage: xtrackr user add --username NAME --workspace NAME [--site HOST]  (password on stdin)";
+    "usage: xtrackr user add --email EMAIL --workspace NAME [--site HOST]  (password on stdin)";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Args {
-    username: String,
+    email: String,
     workspace: String,
     site: Option<String>,
 }
@@ -32,13 +32,13 @@ fn parse(args: &[String]) -> Result<Args> {
             .next()
             .with_context(|| format!("{flag} needs a value; {USAGE}"))?;
         match flag.as_str() {
-            "--username" => out.username = value.clone(),
+            "--email" => out.email = value.clone(),
             "--workspace" => out.workspace = value.clone(),
             "--site" => out.site = Some(value.clone()),
             _ => bail!("unknown option {flag:?}; {USAGE}"),
         }
     }
-    if out.username.is_empty() || out.workspace.trim().is_empty() {
+    if out.email.is_empty() || out.workspace.trim().is_empty() {
         bail!("{USAGE}");
     }
     Ok(out)
@@ -66,10 +66,10 @@ pub async fn run(args: &[String]) -> Result<()> {
     let accounts = Accounts::new(pool.clone());
     let now = Utc::now();
     let user = accounts
-        .sign_up(&args.username, &password, args.workspace.trim(), now)
+        .sign_up(&args.email, &password, args.workspace.trim(), now)
         .await
         .context("create user")?;
-    println!("created user {} (id {})", user.username, user.id);
+    println!("created user {} (id {})", user.email, user.id);
     if let Some(site) = &args.site {
         let tenant = accounts
             .workspaces(user.id)
@@ -100,8 +100,8 @@ mod tests {
     fn parses_add() {
         let a = parse(&s(&[
             "add",
-            "--username",
-            "ann",
+            "--email",
+            "ann@a.com",
             "--workspace",
             "Ann Co",
             "--site",
@@ -111,31 +111,23 @@ mod tests {
         assert_eq!(
             a,
             Args {
-                username: "ann".into(),
+                email: "ann@a.com".into(),
                 workspace: "Ann Co".into(),
                 site: Some("a.com".into())
             }
         );
         assert!(
-            parse(&s(&["add", "--username", "ann", "--workspace", "W"]))
+            parse(&s(&["add", "--email", "ann@a.com", "--workspace", "W"]))
                 .unwrap()
                 .site
                 .is_none()
         );
         for bad in [
             &["add"][..],
-            &["remove", "--username", "a", "--workspace", "w"],
-            &["add", "--username", "a"],
-            &["add", "--username", "a", "--workspace"],
-            &[
-                "add",
-                "--username",
-                "a",
-                "--workspace",
-                "w",
-                "--password",
-                "p",
-            ],
+            &["remove", "--email", "a", "--workspace", "w"],
+            &["add", "--email", "a"],
+            &["add", "--email", "a", "--workspace"],
+            &["add", "--email", "a", "--workspace", "w", "--password", "p"],
         ] {
             assert!(parse(&s(bad)).is_err(), "{bad:?}");
         }

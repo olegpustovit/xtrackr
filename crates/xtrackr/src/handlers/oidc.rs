@@ -7,14 +7,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use oidc_login::{Claims, Flow, Provider};
+use oidc_login::{Flow, Provider};
 use serde::Deserialize;
 use sha2::Sha256;
 use xtrackr_core::components::account::AccountError;
 
 use super::account::{new_session, workspace_name};
 use super::auth::{cookie, current_user};
-use super::{ApiError, AppState, clip};
+use super::{ApiError, AppState};
 use crate::config::Config;
 
 const FLOW_COOKIE: &str = "xt_oidc";
@@ -166,15 +166,33 @@ async fn finish(
 
     let user = match existing {
         Some(u) => u,
-        None if !app.signup_open => return Err("not_linked"),
-        None if !claims.email_verified => return Err("email_unverified"),
         None => {
-            let preferred = preferred_username(&claims);
-            let workspace = workspace_name(&format!("{preferred}'s workspace")).map_err(logged)?;
-            app.accounts
-                .sign_up_external(&preferred, &oidc.issuer, &claims.subject, &workspace, now)
-                .await
-                .map_err(logged)?
+            let email = claims
+                .email
+                .as_deref()
+                .filter(|_| claims.email_verified)
+                .ok_or("email_unverified")?;
+            match app.accounts.user_by_email(email).await.map_err(logged)? {
+                Some(u) => {
+                    match app
+                        .accounts
+                        .link_identity(u.id, &oidc.issuer, &claims.subject, now)
+                        .await
+                    {
+                        Ok(()) => u,
+                        Err(AccountError::Conflict) => return Err("already_linked"),
+                        Err(e) => return Err(logged(e)),
+                    }
+                }
+                None if !app.signup_open => return Err("not_linked"),
+                None => {
+                    let workspace = workspace_name(&workspace_for(email)).map_err(logged)?;
+                    app.accounts
+                        .sign_up_external(email, &oidc.issuer, &claims.subject, &workspace, now)
+                        .await
+                        .map_err(logged)?
+                }
+            }
         }
     };
     new_session(app, user.id, now)
@@ -189,26 +207,10 @@ fn logged(e: impl Into<ApiError>) -> &'static str {
     FAILED
 }
 
-/// preferred_username, else the email local part, reduced to username characters; "user" when too short.
-fn preferred_username(c: &Claims) -> String {
-    let raw = c
-        .preferred_username
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| c.email.as_deref().and_then(|e| e.split('@').next()))
-        .unwrap_or("user");
-    let kept: String = raw
-        .chars()
-        .map(|ch| ch.to_ascii_lowercase())
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-        .collect();
-    // Room for a "-N" suffix within 32.
-    let name = clip(kept.trim_start_matches(['.', '_', '-']), 28);
-    if name.len() < 3 {
-        "user".to_owned()
-    } else {
-        name.to_owned()
-    }
+/// "<local part>'s workspace" for a new OIDC user.
+fn workspace_for(email: &str) -> String {
+    let local = email.split('@').next().unwrap_or_default().trim();
+    format!("{local}'s workspace")
 }
 
 fn header(v: String) -> Result<HeaderValue, ApiError> {
@@ -235,17 +237,6 @@ fn found(location: HeaderValue, cookies: impl IntoIterator<Item = HeaderValue>) 
 mod tests {
     use super::*;
 
-    fn claims(preferred: Option<&str>, email: Option<&str>) -> Claims {
-        Claims {
-            issuer: "https://id.example.com".into(),
-            subject: "s".into(),
-            email: email.map(Into::into),
-            email_verified: true,
-            name: None,
-            preferred_username: preferred.map(Into::into),
-        }
-    }
-
     #[test]
     fn flow_key_is_hmac_of_label() {
         let key = b"0123456789abcdef0123456789abcdef";
@@ -257,22 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn preferred_username_fallbacks() {
-        assert_eq!(
-            preferred_username(&claims(Some("Oleg"), Some("x@y.z"))),
-            "oleg"
-        );
-        assert_eq!(
-            preferred_username(&claims(Some(" "), Some("Jane.Doe@y.z"))),
-            "jane.doe"
-        );
-        assert_eq!(preferred_username(&claims(Some("Олег P"), None)), "user");
-        assert_eq!(preferred_username(&claims(None, None)), "user");
-        assert_eq!(preferred_username(&claims(Some("__ab_cd"), None)), "ab_cd");
-        assert_eq!(
-            preferred_username(&claims(Some(&"a".repeat(40)), None)).len(),
-            28
-        );
+    fn workspace_from_email_local_part() {
+        assert_eq!(workspace_for("Jane.Doe@y.z"), "Jane.Doe's workspace");
+        assert_eq!(workspace_for("ann+x@y.z"), "ann+x's workspace");
     }
 
     #[test]
