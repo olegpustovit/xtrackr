@@ -1,21 +1,39 @@
-import { useEffect, useRef, useState } from "react"
+import { Fragment, useEffect, useRef, useState } from "react"
 import type { Day } from "./api"
-import { count, dayLabel } from "./report"
+import { count, dayLabel, longDay, short, weekdays } from "./report"
 
-const H = 240
-const PAD = { top: 16, right: 44, bottom: 24, left: 0 }
+const PAD = { top: 8, right: 4, bottom: 28, left: 48 }
 
-// Rounds the axis top up to 1, 2 or 5 times a power of ten (at least 10).
-function niceMax(n: number) {
-  if (n <= 10) return 10
-  const p = 10 ** Math.floor(Math.log10(n))
-  return ([1, 2, 5, 10].find((m) => m * p >= n) ?? 10) * p
+// Axis top and gridline step: four or so intervals of 1, 2, 2.5 or 5 times a power of ten.
+function scale(n: number) {
+  if (n <= 4) return { max: 4, step: 1 }
+  const raw = n / 4
+  const p = 10 ** Math.floor(Math.log10(raw))
+  const step = Math.max(1, ([1, 2, 2.5, 5, 10].find((m) => m * p >= raw) ?? 10) * p)
+  return { max: Math.ceil(n / step) * step, step }
+}
+
+// Monotone cubic path through the points (no overshoot past the data).
+function curve(p: [number, number][]) {
+  const n = p.length
+  const dx = p.slice(1).map((q, i) => q[0] - p[i][0])
+  const s = p.slice(1).map((q, i) => (q[1] - p[i][1]) / (dx[i] || 1))
+  const m = p.map((_, i) =>
+    i === 0 ? s[0] : i === n - 1 ? s[n - 2] : s[i - 1] * s[i] <= 0 ? 0 : (3 * (dx[i - 1] + dx[i])) / ((2 * dx[i] + dx[i - 1]) / s[i - 1] + (dx[i] + 2 * dx[i - 1]) / s[i]),
+  )
+  const f = (v: number) => v.toFixed(1)
+  let d = `M${f(p[0][0])},${f(p[0][1])}`
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3
+    d += `C${f(p[i][0] + h)},${f(p[i][1] + m[i] * h)} ${f(p[i + 1][0] - h)},${f(p[i + 1][1] - m[i + 1] * h)} ${f(p[i + 1][0])},${f(p[i + 1][1])}`
+  }
+  return d
 }
 
 // Tracks an element's width so the SVG draws in real pixels (text stays crisp at any size).
 function useWidth() {
   const ref = useRef<HTMLDivElement>(null)
-  const [w, setW] = useState(720)
+  const [w, setW] = useState(960)
   useEffect(() => {
     const el = ref.current
     if (!el || typeof ResizeObserver === "undefined") return
@@ -26,127 +44,152 @@ function useWidth() {
   return [ref, w] as const
 }
 
-// Pageviews as daily bars with visitors as a line; hovering a day highlights its bar.
+// Visitors as the accent area, pageviews as a quieter neutral line. Pointer or arrow keys pick a day.
 export function Chart({ days }: { days: Day[] }) {
   const [ref, W] = useWidth()
   const [hover, setHover] = useState<number | null>(null)
-  const max = niceMax(Math.max(0, ...days.map((d) => d.pageviews)))
+  const H = W < 560 ? 200 : 260
+  const n = days.length
+  const { max, step } = scale(Math.max(0, ...days.map((d) => d.pageviews)))
   const plotW = W - PAD.left - PAD.right
-  const plotH = H - PAD.top - PAD.bottom
-  const band = plotW / Math.max(1, days.length)
-  const barW = Math.max(1, Math.min(28, band * 0.62))
-  const cx = (i: number) => PAD.left + band * (i + 0.5)
-  const y = (v: number) => PAD.top + plotH - (v / max) * plotH
-  const labelEvery = Math.max(1, Math.ceil(days.length / Math.max(2, Math.floor(plotW / 72))))
+  const base = H - PAD.bottom
+  const x = (i: number) => PAD.left + (n > 1 ? (i / (n - 1)) * plotW : plotW / 2)
+  const y = (v: number) => base - (v / max) * (base - PAD.top)
+  const line = (k: "pageviews" | "visitors") => curve(days.map((d, i) => [x(i), y(d[k])]))
+  const every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 84))))
+  const ticks = Array.from({ length: max / step + 1 }, (_, i) => i * step)
 
-  function onMove(e: React.PointerEvent<SVGSVGElement>) {
+  function onPointer(e: React.PointerEvent<SVGSVGElement>) {
     const box = e.currentTarget.getBoundingClientRect()
-    const i = Math.floor((e.clientX - box.left - PAD.left) / band)
-    setHover(i >= 0 && i < days.length ? i : null)
+    const i = n > 1 ? Math.round(((e.clientX - box.left - PAD.left) / plotW) * (n - 1)) : 0
+    setHover(Math.min(n - 1, Math.max(0, i)))
+  }
+  function onKey(e: React.KeyboardEvent) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return
+    e.preventDefault()
+    const dir = e.key === "ArrowLeft" ? -1 : 1
+    setHover((h) => Math.min(n - 1, Math.max(0, (h ?? (dir > 0 ? -1 : n)) + dir)))
   }
 
   const d = hover === null ? null : days[hover]
-  const sum = (k: "pageviews" | "visitors") => days.reduce((s, x) => s + x[k], 0)
+  const dots = hover !== null ? [hover] : n === 1 ? [0] : []
   return (
-    <figure className="chart" ref={ref}>
-      <figcaption className="legend">
-        <span className="cap">{d ? dayLabel(d.day) : "Daily"}</span>
-        <span>
-          <i className="key key-bar" />
-          Pageviews <b>{count(d ? d.pageviews : sum("pageviews"))}</b>
-        </span>
-        <span>
-          <i className="key key-line" />
-          Visitors <b>{count(d ? d.visitors : sum("visitors"))}</b>
-        </span>
+    <figure className="chart">
+      <figcaption className="block-head">
+        <h2 className="block-title">Visitors and pageviews</h2>
+        <ul className="legend">
+          <li>
+            <i className="sw sw-v" />
+            Visitors
+          </li>
+          <li>
+            <i className="sw sw-p" />
+            Pageviews
+          </li>
+        </ul>
       </figcaption>
-      <div className="plot">
+      <div className="plot" ref={ref}>
         <svg
           width={W}
           height={H}
           role="img"
-          aria-label="Pageviews and visitors per day"
-          onPointerMove={onMove}
+          aria-label="Visitors and pageviews per day. Use the arrow keys to read each day."
+          tabIndex={0}
+          onKeyDown={onKey}
+          onBlur={() => setHover(null)}
+          onPointerMove={onPointer}
+          onPointerDown={onPointer}
           onPointerLeave={() => setHover(null)}
         >
-          {[0, max / 2, max].map((t) => (
+          {ticks.map((t) => (
             <g key={t}>
-              <line className="grid" x1={PAD.left} x2={W - PAD.right} y1={y(t)} y2={y(t)} />
-              <text className="tick" x={W - PAD.right + 8} y={y(t) + 4}>
-                {count(t)}
+              <line className="gl" x1={PAD.left} x2={W - PAD.right} y1={Math.round(y(t)) + 0.5} y2={Math.round(y(t)) + 0.5} />
+              <text className="tick" x={PAD.left - 10} y={y(t)} dy="0.32em" textAnchor="end">
+                {short(t)}
               </text>
             </g>
           ))}
-          {days.map((x, i) => (
-            <rect
-              key={x.day}
-              className={i === hover ? "bar on" : "bar"}
-              x={cx(i) - barW / 2}
-              y={y(x.pageviews)}
-              width={barW}
-              height={Math.max(0, PAD.top + plotH - y(x.pageviews))}
-            />
-          ))}
-          <polyline className="vline" points={days.map((x, i) => `${cx(i)},${y(x.visitors)}`).join(" ")} />
-          {d && <circle className="vdot" cx={cx(hover!)} cy={y(d.visitors)} r={3.5} />}
           {days.map(
-            (x, i) =>
-              (days.length - 1 - i) % labelEvery === 0 && (
-                <text key={x.day} className="tick" x={cx(i)} y={H - 6} textAnchor="middle">
-                  {dayLabel(x.day)}
+            (day, i) =>
+              (n - 1 - i) % every === 0 && (
+                <text key={day.day} className="tick" x={x(i)} y={H - 6} textAnchor={n === 1 ? "middle" : i === 0 ? "start" : i === n - 1 ? "end" : "middle"}>
+                  {dayLabel(day.day)}
                 </text>
               ),
           )}
+          {hover !== null && <line className="cross" x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={base} />}
+          {n > 1 && (
+            <>
+              <path className="area" d={`${line("visitors")}L${x(n - 1)},${base}L${x(0)},${base}Z`} />
+              <path className="pv" d={line("pageviews")} />
+              <path className="vis" d={line("visitors")} />
+            </>
+          )}
+          {dots.map((i) => (
+            <Fragment key={i}>
+              <circle className="dot dot-p" cx={x(i)} cy={y(days[i].pageviews)} r={3.5} />
+              <circle className="dot dot-v" cx={x(i)} cy={y(days[i].visitors)} r={4} />
+            </Fragment>
+          ))}
         </svg>
-        {d && (
-          <span className="chip" style={{ left: cx(hover!), top: y(d.pageviews) }}>
-            {count(d.pageviews)}
-          </span>
+        {d && hover !== null && (
+          <div className="tip" style={{ left: x(hover) }} data-side={x(hover) > W / 2 ? "left" : "right"} role="status">
+            <div className="tip-date">{longDay(d.day)}</div>
+            <div className="tip-row">
+              <i className="sw sw-v" />
+              Visitors <b>{count(d.visitors)}</b>
+            </div>
+            <div className="tip-row">
+              <i className="sw sw-p" />
+              Pageviews <b>{count(d.pageviews)}</b>
+            </div>
+          </div>
         )}
       </div>
     </figure>
   )
 }
 
-const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+const hh = (h: number) => String(h).padStart(2, "0")
 
-// 7x24 pageviews by UTC weekday and hour; intensity in five steps of the maximum.
+// 7x24 pageviews by UTC weekday and hour; a single-hue ramp in five steps of the maximum.
 export function Heatmap({ hours }: { hours: number[][] }) {
   const [hover, setHover] = useState<[number, number] | null>(null)
   const max = Math.max(0, ...hours.flat())
   const level = (v: number) => (v <= 0 || max === 0 ? 0 : Math.ceil((v / max) * 4))
+  const at = (r: number, h: number) => hours[r]?.[h] ?? 0
   return (
     <figure className="heat">
-      <figcaption className="legend">
-        <span className="cap">Activity by hour</span>
-        <span className="muted">
+      <figcaption className="block-head">
+        <h2 className="block-title">Activity by hour</h2>
+        <p className="block-note">
           {hover
-            ? `${weekdays[hover[0]]} ${String(hover[1]).padStart(2, "0")}:00 · ${count(hours[hover[0]]?.[hover[1]] ?? 0)} pageviews`
-            : "UTC"}
-        </span>
+            ? `${weekdays[hover[0]]} ${hh(hover[1])}:00–${hh(hover[1] + 1)}:00 UTC · ${count(at(...hover))} pageviews`
+            : "Pageviews by weekday and hour, UTC"}
+        </p>
       </figcaption>
-      <div className="heat-grid" role="img" aria-label="Pageviews by weekday and hour" onPointerLeave={() => setHover(null)}>
+      <div className="heat-grid" role="img" aria-label="Pageviews by weekday and hour, UTC" onPointerLeave={() => setHover(null)}>
         {weekdays.map((w, r) => (
-          <div className="heat-row" key={w}>
-            <span className="heat-day">{w}</span>
+          <Fragment key={w}>
+            <span className="heat-axis">{w}</span>
             {Array.from({ length: 24 }, (_, h) => (
-              <i key={h} className={`l${level(hours[r]?.[h] ?? 0)}`} onPointerEnter={() => setHover([r, h])} />
+              <i key={h} className={`l${level(at(r, h))}`} onPointerEnter={() => setHover([r, h])} />
             ))}
-          </div>
+          </Fragment>
         ))}
-        <div className="heat-row heat-hours">
-          <span className="heat-day" />
-          {Array.from({ length: 24 }, (_, h) => (
-            <span key={h}>{h % 6 === 0 ? String(h).padStart(2, "0") : ""}</span>
-          ))}
-        </div>
+        <span />
+        {Array.from({ length: 24 }, (_, h) => (
+          <span key={h} className="heat-axis">
+            {h % 6 === 0 ? hh(h) : ""}
+          </span>
+        ))}
       </div>
-      <div className="heat-scale muted">
-        Less
+      <div className="heat-legend" aria-hidden="true">
+        <span>Less</span>
         {[0, 1, 2, 3, 4].map((l) => (
           <i key={l} className={`l${l}`} />
         ))}
-        More
+        <span>More</span>
       </div>
     </figure>
   )

@@ -1,5 +1,5 @@
 // Fixture-backed fake of the dashboard API (docs/api.md), shared by `bun run mock` and the tests.
-// Sign in as dev / dev. State lives in memory and resets when the mock starts.
+// Sign in as dev@example.com / dev. State lives in memory and resets when the mock starts.
 import config from "../fixtures/config.json"
 import me from "../fixtures/me.json"
 import members from "../fixtures/members.json"
@@ -9,12 +9,14 @@ type Reply = { status: number; body?: unknown }
 type Body = Record<string, string | null | undefined>
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
-const known = ["alice", "bob", "carol", "nadia"]
+// Emails compare trimmed and lower-cased, as on the server.
+const email = (b: Body) => (b.email ?? "").trim().toLowerCase()
+const known = ["alice@example.com", "bob@example.com", "carol@example.com", "nadia@northwind.dev"]
 
 export function createMock() {
   let authed = false
   const state = clone(me)
-  const team: Record<string, { user_id: string; username: string; role: string }[]> = clone(members)
+  const team: Record<string, { user_id: string; email: string; role: string }[]> = clone(members)
   let n = 10
   const err = (status: number, error: string): Reply => ({ status, body: { error } })
   const ok = (body?: unknown, status = body === undefined ? 204 : 200): Reply => ({ status, body })
@@ -26,10 +28,10 @@ export function createMock() {
     const route = `${method} ${path}`
     if (route === "GET /config") return ok(config)
     if (route === "POST /auth/login")
-      return body.username === "dev" && body.password === "dev" ? ((authed = true), ok()) : err(401, "Wrong username or password")
+      return email(body) === "dev@example.com" && body.password === "dev" ? ((authed = true), ok()) : err(401, "Wrong email or password")
     if (route === "POST /auth/signup") {
       authed = true
-      state.user.username = body.username ?? "dev"
+      state.user.email = email(body)
       state.workspaces = [{ id: "w" + n++, name: body.workspace ?? "", role: "owner", sites: [], webhook: false }]
       return ok()
     }
@@ -45,7 +47,7 @@ export function createMock() {
     if (route === "POST /workspaces") {
       const w = { id: "w" + n++, name: body.name ?? "", role: "owner", sites: [] as string[], webhook: false }
       state.workspaces.push(w)
-      team[w.id] = [{ user_id: state.user.id, username: state.user.username, role: "owner" }]
+      team[w.id] = [{ user_id: state.user.id, email: state.user.email, role: "owner" }]
       return ok(w, 201)
     }
     if (route === "GET /report") return ok(fakeReport(u.searchParams))
@@ -66,8 +68,8 @@ export function createMock() {
       case "GET members":
         return ok(team[ws.id] ?? [])
       case "POST members": {
-        if (!known.includes(body.username ?? "")) return err(404, "No such user")
-        const m = { user_id: "u" + n++, username: body.username ?? "", role: body.role ?? "member" }
+        if (!known.includes(email(body))) return err(404, "No user has that email")
+        const m = { user_id: "u" + n++, email: email(body), role: body.role ?? "member" }
         team[ws.id] = [...(team[ws.id] ?? []), m]
         return ok(m, 201)
       }

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { App } from "./App"
 import { createMock } from "../mock/api"
-import { delta, fillDays, money, range, short } from "./report"
+import { delta, fillDays, money, range, share, short } from "./report"
 
 // Routes fetch through the same fake API that `bun run mock` serves.
 function mockFetch() {
@@ -24,39 +24,63 @@ afterEach(() => {
 })
 
 async function signIn(password: string) {
-  fireEvent.change(await screen.findByLabelText("Username"), { target: { value: "dev" } })
+  fireEvent.change(await screen.findByLabelText("Email"), { target: { value: " Dev@Example.com " } })
   fireEvent.change(screen.getByLabelText("Password"), { target: { value: password } })
   fireEvent.submit(screen.getByLabelText("Password").closest("form")!)
 }
 
 test("sign in, report, presets, settings, sign out", async () => {
   const calls = mockFetch()
-  vi.stubGlobal("confirm", () => true)
   render(<App />)
   expect(await screen.findByText("Sign in with Microapps ID")).toBeTruthy()
 
   await signIn("nope")
-  expect(await screen.findByText("Wrong username or password")).toBeTruthy()
+  expect(await screen.findByText("Wrong email or password")).toBeTruthy()
 
   await signIn("dev")
   expect(await screen.findByText("Top pages")).toBeTruthy()
   expect(screen.getByText("/pricing")).toBeTruthy()
   expect(screen.getByRole("img", { name: /per day/ })).toBeTruthy()
+  expect(calls).toContain("POST /api/auth/login")
   const { from, to } = range(30)
   expect(calls).toContain(`GET /api/report?site=example.com&from=${from}&to=${to}`)
-  expect(screen.getByText("+12%")).toBeTruthy()
+  const kpis = within(document.querySelector<HTMLElement>(".kpis")!)
+  expect(kpis.getByText("12%").parentElement?.className).toBe("pos")
+  expect(kpis.getByText("7%").parentElement?.className).toBe("neg")
 
-  fireEvent.click(screen.getByText("7d"))
+  fireEvent.click(screen.getByText("7 days"))
   expect(location.search).toBe("?w=w1&site=example.com&range=7d")
   expect(calls).toContain(`GET /api/report?site=example.com&from=${range(7).from}&to=${to}`)
 
   fireEvent.click(screen.getByText("Settings"))
   expect(location.pathname).toBe("/dashboard/settings")
-  expect(await screen.findByText("alice")).toBeTruthy()
+  expect(await screen.findByText("alice@example.com")).toBeTruthy()
+
+  // Destructive actions ask inline first.
   fireEvent.click(screen.getByText("Rotate token"))
+  expect(calls).not.toContain("POST /api/workspaces/w1/webhook")
+  fireEvent.click(within(screen.getByRole("group", { name: /stops working/ })).getByText("Rotate token"))
+  expect(await screen.findByText(/Shown once/)).toBeTruthy()
+
+  fireEvent.change(screen.getByPlaceholderText("name@company.com"), { target: { value: "nobody@example.com" } })
+  fireEvent.submit(screen.getByPlaceholderText("name@company.com").closest("form")!)
+  expect(await screen.findByText("No user has that email")).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText("name@company.com"), { target: { value: "carol@example.com" } })
+  fireEvent.submit(screen.getByPlaceholderText("name@company.com").closest("form")!)
+  expect(await screen.findByText("carol@example.com")).toBeTruthy()
 
   fireEvent.click(screen.getByText("Sign out"))
   expect(await screen.findByLabelText("Password")).toBeTruthy()
+})
+
+test("site without data offers the install snippet", async () => {
+  mockFetch()
+  history.replaceState(null, "", "/dashboard/?w=w1&site=shop.example.org")
+  render(<App />)
+  await signIn("dev")
+  fireEvent.click(await screen.findByText("View install snippet"))
+  expect(location.search).toContain("install=shop.example.org")
+  expect(await screen.findByText(/Paste it into every page of shop.example.org/)).toBeTruthy()
 })
 
 test("workspace without sites offers to add one", async () => {
@@ -90,6 +114,9 @@ test("fillDays adds missing days as zeros", () => {
 test("formatting and deltas", () => {
   expect(money(123456)).toBe("1,234.56")
   expect(short(12345)).toBe("12,345")
+  expect(share(1, 400)).toBe("<1%")
+  expect(share(0, 0)).toBe("0%")
+  expect(share(1, 3)).toBe("33%")
   expect(short(123456)).toBe("123.5k")
   expect(short(2_000_000)).toBe("2M")
   expect(delta(112, 100)).toBe(12)

@@ -1,10 +1,12 @@
+"use no memo" // Forms re-render rarely; skipping the compiler keeps the bundle in budget.
 import { useEffect, useState } from "react"
 import { api, type Member, type Workspace } from "./api"
 import type { Ctx } from "./App"
 import { href, navigate, onLink } from "./route"
+import { Code, Confirm, Err, Field } from "./ui"
 
 export const SNIPPET =
-  "<script>window.xt=window.xt||function(){(xt.q=xt.q||[]).push(arguments)};xt('init',{endpoint:'/x'})</script><script async src=\"/x/x.js\"></script>"
+  "<script>window.xt=window.xt||function(){(xt.q=xt.q||[]).push(arguments)};xt('init',{endpoint:'/x'})</script>\n<script async src=\"/x/x.js\"></script>"
 
 // Busy and error state around one async form action.
 function useAction(ctx: Ctx) {
@@ -32,31 +34,34 @@ const fields = (e: React.FormEvent<HTMLFormElement>) => {
   return [Object.fromEntries(new FormData(form)) as Record<string, string>, form] as const
 }
 
-const Err = ({ text }: { text: string }) =>
-  text ? (
-    <p className="error" role="alert">
-      {text}
-    </p>
-  ) : null
+const roleName = (r: string) => (r === "owner" ? "Owner" : "Member")
 
-export function Settings({ ctx, ws }: { ctx: Ctx; ws: Workspace | undefined }) {
+function Section({ id, title, text, children }: { id: string; title: string; text?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="setting" id={id} aria-labelledby={`${id}-title`}>
+      <div className="setting-head">
+        <h2 id={`${id}-title`}>{title}</h2>
+        {text && <p>{text}</p>}
+      </div>
+      <div className="setting-body">{children}</div>
+    </section>
+  )
+}
+
+export function Settings({ ctx, ws, install }: { ctx: Ctx; ws: Workspace | undefined; install: string | null }) {
   const owner = ws?.role === "owner"
   return (
-    <>
-      <header className="bar">
-        <div>
-          <h1>Settings</h1>
-          <span className="muted">{ws ? ws.name : "No workspace"}</span>
-        </div>
+    <div className="settings">
+      <header className="page-head">
+        <h1>Settings</h1>
+        <p>{ws ? `${ws.name} · ${roleName(ws.role)}` : "No workspace yet"}</p>
       </header>
-      <div className="grid">
-        <Workspaces ctx={ctx} current={ws} />
-        <Account ctx={ctx} />
-        {ws && owner && <Sites ctx={ctx} ws={ws} />}
-        {ws && <Members ctx={ctx} ws={ws} />}
-        {ws && owner && <Webhook ctx={ctx} ws={ws} />}
-      </div>
-    </>
+      {ws && owner && <Sites ctx={ctx} ws={ws} install={install} />}
+      {ws && <Members ctx={ctx} ws={ws} />}
+      {ws && owner && <Webhook ctx={ctx} ws={ws} />}
+      <Workspaces ctx={ctx} current={ws} />
+      <Account ctx={ctx} />
+    </div>
   )
 }
 
@@ -72,29 +77,38 @@ function Workspaces({ ctx, current }: { ctx: Ctx; current: Workspace | undefined
     })
   }
   return (
-    <section className="p span6">
-      <h2 className="cap">Workspaces</h2>
-      <ul className="rows">
-        {ctx.me.workspaces.map((w) => (
-          <li key={w.id}>
-            <a href={href("settings", { w: w.id })} onClick={onLink} aria-current={w.id === current?.id ? "true" : undefined}>
-              {w.name}
-            </a>
-            <span className="muted">
-              {w.sites.length} {w.sites.length === 1 ? "site" : "sites"}
-            </span>
-            <span className="tag">{w.role}</span>
-          </li>
-        ))}
-      </ul>
-      <form className="inline" onSubmit={create}>
-        <input name="name" placeholder="New workspace name" aria-label="New workspace name" required />
+    <Section id="workspaces" title="Workspaces" text="Workspaces own sites. Switch between them from the top bar.">
+      {ctx.me.workspaces.length > 0 && (
+        <ul className="list">
+          {ctx.me.workspaces.map((w) => (
+            <li key={w.id}>
+              <span className="grow">
+                {w.id === current?.id ? (
+                  <span className="strong">{w.name}</span>
+                ) : (
+                  <a className="text-link" href={href("settings", { w: w.id })} onClick={onLink}>
+                    {w.name}
+                  </a>
+                )}
+                {w.id === current?.id && <span className="muted"> (current)</span>}
+              </span>
+              <span className="muted">
+                {w.sites.length} {w.sites.length === 1 ? "site" : "sites"}
+              </span>
+              <span className="role">{roleName(w.role)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="row" onSubmit={create}>
+        <Field label="New workspace" error={a.error}>
+          <input name="name" placeholder="Workspace name" required />
+        </Field>
         <button type="submit" disabled={a.busy}>
-          Create
+          Create workspace
         </button>
       </form>
-      <Err text={a.error} />
-    </section>
+    </Section>
   )
 }
 
@@ -110,77 +124,53 @@ export function AddSite({ ctx, ws, onAdded }: { ctx: Ctx; ws: Workspace; onAdded
     })
   }
   return (
-    <>
-      <form className="inline" onSubmit={add}>
-        <input name="host" placeholder="example.com" aria-label="Site hostname" required />
-        <button type="submit" className="primary" disabled={a.busy}>
-          Add site
-        </button>
-      </form>
-      <Err text={a.error} />
-    </>
+    <form className="row" onSubmit={add}>
+      <Field label="Site hostname" error={a.error}>
+        <input name="host" placeholder="example.com" spellCheck={false} autoCapitalize="off" required />
+      </Field>
+      <button type="submit" className="primary" disabled={a.busy}>
+        Add site
+      </button>
+    </form>
   )
 }
 
-function Sites({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
+function Sites({ ctx, ws, install }: { ctx: Ctx; ws: Workspace; install: string | null }) {
   const a = useAction(ctx)
+  const [open, setOpen] = useState<string | null>(install)
   const remove = (host: string) =>
-    confirm(`Remove ${host}? Stored events stay.`) &&
     a.run(async () => {
       await api(`/api/workspaces/${ws.id}/sites/${encodeURIComponent(host)}`, "DELETE")
       await ctx.reload()
     })
   return (
-    <section className="p span12">
-      <h2 className="cap">Sites</h2>
-      {ws.sites.length === 0 && <p className="muted">No sites yet.</p>}
-      <ul className="rows">
-        {ws.sites.map((s) => (
-          <li key={s}>
-            <details className="site">
-              <summary>
-                <span>{s}</span>
-                <span className="muted">Install snippet</span>
-              </summary>
-              <Snippet />
-            </details>
-            <button type="button" className="link danger" onClick={() => remove(s)} disabled={a.busy}>
-              Remove
-            </button>
-          </li>
-        ))}
-      </ul>
+    <Section id="sites" title="Sites" text={`Hostnames tracked in ${ws.name}. Each site needs the install snippet on its pages.`}>
+      {ws.sites.length === 0 ? (
+        <p className="none">No sites yet. Add the first one below.</p>
+      ) : (
+        <ul className="list">
+          {ws.sites.map((s) => (
+            <li key={s} className="wrap-row">
+              <span className="grow strong">{s}</span>
+              <button type="button" className="ghost small" aria-expanded={open === s} onClick={() => setOpen(open === s ? null : s)}>
+                {open === s ? "Hide snippet" : "Install snippet"}
+              </button>
+              <Confirm label="Remove" question={`Remove ${s}? Stored events stay.`} busy={a.busy} onConfirm={() => remove(s)} />
+              {open === s && (
+                <div className="snippet">
+                  <Code text={SNIPPET} />
+                  <p className="hint">
+                    Paste it into every page of {s}. The site must proxy <code>/x</code> to this xtrackr server so events stay first-party.
+                  </p>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <Err text={a.error} />
-      <AddSite ctx={ctx} ws={ws} />
-    </section>
-  )
-}
-
-function Snippet() {
-  return (
-    <div className="snippet">
-      <div className="code">
-        <code>{SNIPPET}</code>
-        <Copy text={SNIPPET} />
-      </div>
-      <p className="muted">
-        Paste it into every page. Your site must proxy <code>/x</code> to this xtrackr server so events stay first-party.
-      </p>
-    </div>
-  )
-}
-
-function Copy({ text }: { text: string }) {
-  const [done, setDone] = useState(false)
-  const copy = () =>
-    navigator.clipboard.writeText(text).then(() => {
-      setDone(true)
-      setTimeout(() => setDone(false), 1500)
-    })
-  return (
-    <button type="button" onClick={copy}>
-      {done ? "Copied" : "Copy"}
-    </button>
+      <AddSite ctx={ctx} ws={ws} onAdded={setOpen} />
+    </Section>
   )
 }
 
@@ -189,6 +179,7 @@ function Members({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
   const [version, setVersion] = useState(0)
   const [loadError, setLoadError] = useState("")
   const a = useAction(ctx)
+  const add = useAction(ctx)
   const owner = ws.role === "owner"
   const me = ctx.me.user.id
   const base = `/api/workspaces/${ws.id}/members`
@@ -204,16 +195,15 @@ function Members({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
     }
   }, [base, version])
 
-  const add = (e: React.FormEvent<HTMLFormElement>) => {
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
     const [f, form] = fields(e)
-    a.run(async () => {
-      await api(base, "POST", { username: f.username.trim(), role: f.role })
+    add.run(async () => {
+      await api(base, "POST", { email: f.email.trim(), role: f.role })
       form.reset()
       setVersion((v) => v + 1)
     })
   }
   const remove = (m: Member) =>
-    confirm(m.user_id === me ? `Leave ${ws.name}?` : `Remove ${m.username} from ${ws.name}?`) &&
     a.run(async () => {
       await api(`${base}/${m.user_id}`, "DELETE")
       if (m.user_id === me) await ctx.reload()
@@ -221,38 +211,52 @@ function Members({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
     })
 
   return (
-    <section className="p span6">
-      <h2 className="cap">Members</h2>
-      <ul className="rows">
-        {members?.map((m) => (
-          <li key={m.user_id}>
-            <span>
-              {m.username}
-              {m.user_id === me && <span className="muted"> (you)</span>}
-            </span>
-            <span className="tag">{m.role}</span>
-            {(owner || m.user_id === me) && (
-              <button type="button" className="link danger" onClick={() => remove(m)} disabled={a.busy}>
-                {m.user_id === me ? "Leave" : "Remove"}
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
+    <Section id="members" title="Members" text={owner ? `People with access to ${ws.name}. Owners manage sites, members and the webhook.` : `People with access to ${ws.name}.`}>
+      {members === null && !loadError ? (
+        <span className="sk" style={{ height: 104 }} />
+      ) : (
+        members && (
+          <ul className="list">
+            {members.map((m) => (
+              <li key={m.user_id} className="wrap-row">
+                <span className="grow ellipsis">
+                  {m.email}
+                  {m.user_id === me && <span className="muted"> (you)</span>}
+                </span>
+                <span className="role">{roleName(m.role)}</span>
+                {(owner || m.user_id === me) && (
+                  <Confirm
+                    label={m.user_id === me ? "Leave" : "Remove"}
+                    question={m.user_id === me ? `Leave ${ws.name}?` : `Remove ${m.email}?`}
+                    busy={a.busy}
+                    onConfirm={() => remove(m)}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        )
+      )}
+      <Err text={loadError || a.error} />
       {owner && (
-        <form className="inline" onSubmit={add}>
-          <input name="username" placeholder="Username" aria-label="Username to add" required />
-          <select name="role" aria-label="Role" defaultValue="member">
-            <option value="member">member</option>
-            <option value="owner">owner</option>
-          </select>
-          <button type="submit" disabled={a.busy}>
-            Add
+        <form className="row" onSubmit={submit}>
+          <Field label="Email" error={add.error}>
+            <input name="email" type="email" placeholder="name@company.com" autoComplete="off" spellCheck={false} required />
+          </Field>
+          <Field label="Role">
+            <span className="select">
+              <select name="role" defaultValue="member">
+                <option value="member">Member</option>
+                <option value="owner">Owner</option>
+              </select>
+            </span>
+          </Field>
+          <button type="submit" disabled={add.busy}>
+            Add member
           </button>
         </form>
       )}
-      <Err text={loadError || a.error} />
-    </section>
+    </Section>
   )
 }
 
@@ -260,7 +264,6 @@ function Webhook({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
   const [token, setToken] = useState<{ ws: string; token: string } | null>(null)
   const a = useAction(ctx)
   const rotate = () =>
-    (!ws.webhook || confirm("Rotate the token? The current one stops working.")) &&
     a.run(async () => {
       const r = await api<{ token: string }>(`/api/workspaces/${ws.id}/webhook`, "POST")
       setToken({ ws: ws.id, token: r.token })
@@ -268,28 +271,40 @@ function Webhook({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
     })
   const shown = token?.ws === ws.id ? token.token : null
   return (
-    <section className="p span6">
-      <h2 className="cap">Order webhook</h2>
-      <p className="muted">
-        <code>POST /webhook/order</code> with <code>Authorization: Bearer &lt;token&gt;</code>.{" "}
-        {ws.webhook ? "A token is set." : "No token yet."}
-      </p>
+    <Section
+      id="webhook"
+      title="Order webhook"
+      text={
+        <>
+          Send orders to <code>POST /webhook/order</code> with <code>Authorization: Bearer &lt;token&gt;</code>.
+        </>
+      }
+    >
+      <p className="status-line">{ws.webhook ? "A token is set for this workspace." : "No token yet."}</p>
       {shown && (
         <div className="snippet">
-          <div className="code">
-            <code>{shown}</code>
-            <Copy text={shown} />
-          </div>
-          <p className="muted">Shown once. Store it now.</p>
+          <Code text={shown} />
+          <p className="hint">Shown once. Store it somewhere safe now.</p>
         </div>
       )}
       <div className="actions">
-        <button type="button" onClick={rotate} disabled={a.busy}>
-          {ws.webhook ? "Rotate token" : "Create token"}
-        </button>
+        {ws.webhook ? (
+          <Confirm
+            label="Rotate token"
+            question="The current token stops working."
+            action="Rotate token"
+            quiet={false}
+            busy={a.busy}
+            onConfirm={rotate}
+          />
+        ) : (
+          <button type="button" className="primary" onClick={rotate} disabled={a.busy}>
+            Create token
+          </button>
+        )}
       </div>
       <Err text={a.error} />
-    </section>
+    </Section>
   )
 }
 
@@ -314,43 +329,50 @@ function Account({ ctx }: { ctx: Ctx }) {
       await ctx.reload()
     })
   return (
-    <section className="p span6">
-      <h2 className="cap">Your account</h2>
-      <p>
-        Signed in as <b>{me.user.username}</b>
-      </p>
-      <form className="stack" onSubmit={change}>
+    <Section
+      id="account"
+      title="Your account"
+      text={
+        <>
+          Signed in as <span className="strong">{me.user.email}</span>.
+        </>
+      }
+    >
+      <form className="form narrow" onSubmit={change}>
+        <h3>{me.user.has_password ? "Change password" : "Set a password"}</h3>
         {me.user.has_password && (
-          <label className="field">
-            <span className="cap">Current password</span>
+          <Field label="Current password">
             <input name="current" type="password" autoComplete="current-password" required />
-          </label>
+          </Field>
         )}
-        <label className="field">
-          <span className="cap">{me.user.has_password ? "New password" : "Set a password"}</span>
-          <input name="new" type="password" autoComplete="new-password" required />
-        </label>
+        <Field label="New password" hint="At least 10 characters." error={pw.error}>
+          <input name="new" type="password" autoComplete="new-password" minLength={10} required />
+        </Field>
         <div className="actions">
           <button type="submit" disabled={pw.busy}>
             {me.user.has_password ? "Change password" : "Set password"}
           </button>
-          {saved && <span className="up">Saved</span>}
+          {saved && (
+            <span className="pos" role="status">
+              Password saved
+            </span>
+          )}
         </div>
       </form>
-      <Err text={pw.error} />
       {config.oidc && (
         <div className="oidc">
-          <span>
-            {config.oidc.label}: {me.oidc_linked ? <span className="up">linked</span> : <span className="muted">not linked</span>}
-          </span>
+          <div className="grow">
+            <h3>{config.oidc.label}</h3>
+            <p className="muted">
+              {me.oidc_linked
+                ? me.user.has_password
+                  ? "Linked. You can sign in with it."
+                  : "Linked. Set a password before you unlink it."
+                : "Not linked. Link it to sign in without a password."}
+            </p>
+          </div>
           {me.oidc_linked ? (
-            <button
-              type="button"
-              className="link danger"
-              onClick={unlink}
-              disabled={oidc.busy || !me.user.has_password}
-              title={me.user.has_password ? undefined : "Set a password first"}
-            >
+            <button type="button" onClick={unlink} disabled={oidc.busy || !me.user.has_password}>
               Unlink
             </button>
           ) : (
@@ -361,6 +383,6 @@ function Account({ ctx }: { ctx: Ctx }) {
         </div>
       )}
       <Err text={oidc.error} />
-    </section>
+    </Section>
   )
 }

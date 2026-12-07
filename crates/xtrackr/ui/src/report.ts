@@ -3,10 +3,10 @@ import type { Day } from "./api"
 const iso = (d: Date) => d.toISOString().slice(0, 10)
 
 export const presets = [
-  { key: "today", label: "Today", days: 1 },
-  { key: "7d", label: "7d", days: 7 },
-  { key: "30d", label: "30d", days: 30 },
-  { key: "90d", label: "90d", days: 90 },
+  { key: "today", label: "Today", short: "Today", days: 1 },
+  { key: "7d", label: "7 days", short: "7d", days: 7 },
+  { key: "30d", label: "30 days", short: "30d", days: 30 },
+  { key: "90d", label: "90 days", short: "90d", days: 90 },
 ] as const
 
 // UTC dates; `to` is exclusive (tomorrow), so the range ends with today.
@@ -46,6 +46,15 @@ export function delta(now: number, prev: number) {
   return Math.round(((now - prev) / prev) * 100)
 }
 
+// Share of a total as a whole percent; tiny non-zero shares read "<1%".
+export function share(part: number, total: number) {
+  const p = total ? (part / total) * 100 : 0
+  return p > 0 && p < 1 ? "<1%" : `${Math.round(p)}%`
+}
+
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+export const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 // "2026-12-07" -> "Dec 7"
 export const dayLabel = (day: string) => `${months[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`
+// "2026-12-07" -> "Mon, Dec 7"
+export const longDay = (day: string) => `${weekdays[(new Date(day + "T00:00:00Z").getUTCDay() + 6) % 7]}, ${dayLabel(day)}`
