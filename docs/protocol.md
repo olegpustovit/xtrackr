@@ -22,26 +22,21 @@ Server rules:
   the two browsers are linked to one customer (identity merge).
 - Referrer is reduced to its host; a referrer equal to the site host is dropped.
 - An event named `order` with `o` also records the order from source `pixel`.
-- Response: `200 {"b":"<browser uuid>"|null}`. `400` for invalid input or unknown site, `503` if the ingest queue is full.
+- Response: `200 {"b":"<browser uuid>"|null}`. `400` for invalid input or a site that is not registered to any workspace, `503` if the ingest queue is full.
 
 ## POST /i  (identify)
 `{"site":"example.com","email":"..."?,"phone":"..."?}`. Only acts when the `xt_id` cookie is present (consent given). `204`.
 
 ## POST /webhook/order  (back end)
-`Authorization: Bearer <XTRACKR_WEBHOOK_TOKEN>`.
+`Authorization: Bearer <workspace webhook token>` (see api.md).
 `{"site":"example.com","order_id":"A-1","value_cents":1999?,"currency":"EUR"?,"email":"..."?,"phone":"..."?,"at":"RFC3339"?}` -> `204`.
 
 ## Snippet link parameter
 `_xt=<browser uuid>` on a URL carries the browser ID to a sibling domain or from an in-app browser to the system browser.
 The snippet on the landing page sends it as `link` and removes it from the address bar.
 
-## Dashboard API (owner only)
-- `POST /api/login` `{"token":"..."}` -> 204 + `xt_admin` cookie (HttpOnly, Secure, SameSite=Strict), or 401.
-- `POST /api/logout` -> 204, clears the cookie.
-- `GET /api/sites` -> `["example.com", ...]`
-- `GET /api/report?site=example.com&from=2026-12-01&to=2026-12-08` (dates UTC, `to` exclusive) -> stats::Report JSON:
-  `{"totals":{"pageviews","visitors","sessions","conversions","revenue_cents"},"days":[{"day":"2026-12-01","pageviews","visitors","sessions","conversions"}],"pages":[{"key","count"}],"referrers":[...],"utm_sources":[...],"events":[...]}`
-- Both GETs return 401 without a valid cookie. The UI is served at `/dashboard/`.
+## Dashboard API
+See [api.md](api.md).
 
 ## Other
 - `GET /x.js` serves the snippet. `GET /healthz` -> `{"sha":"<git sha>"}`.

@@ -1,3 +1,4 @@
+pub mod account;
 pub mod event;
 pub mod identity;
 pub mod order;
