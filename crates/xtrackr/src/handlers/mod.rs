@@ -63,7 +63,7 @@ impl App {
             #[cfg(feature = "insights")]
             insights: crate::insights::Insights::new(
                 pool.clone(),
-                xtrackr_insights::capture::WriterConfig {
+                xtrackr_insights::capture::Config {
                     queue: config.queue,
                     batch: config.batch,
                     flush: config.flush,

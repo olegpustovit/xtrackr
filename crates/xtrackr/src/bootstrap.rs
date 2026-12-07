@@ -150,10 +150,7 @@ async fn retention_task(pool: PgPool, days: u32, cancel: CancellationToken) {
         }
         #[cfg(feature = "insights")]
         match cancel
-            .run_until_cancelled(crate::insights::purge(
-                &pool,
-                now - chrono::TimeDelta::days(days.into()),
-            ))
+            .run_until_cancelled(xtrackr_insights::capture::purge(&pool, days, now))
             .await
         {
             None => return,

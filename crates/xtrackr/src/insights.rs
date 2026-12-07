@@ -26,7 +26,7 @@ use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use xtrackr_core::components::account::{Role, User};
-use xtrackr_insights::capture::{self, Input, Writer, WriterConfig};
+use xtrackr_insights::capture::{self, Config as WriterConfig, Writer};
 use xtrackr_insights::geo::Geo;
 use xtrackr_insights::query::{self, QueryError};
 use xtrackr_insights::settings::{self, IpMode};
@@ -66,7 +66,8 @@ impl Insights {
         let tracker = TaskTracker::new();
         let stop = CancellationToken::new();
         let writer = Writer::spawn(pool, config, &tracker, stop.clone());
-        let geo = geo_db.and_then(|path| match Geo::open(path) {
+        let geo = // SAFETY: each Aquifer release is a fresh directory; deploys never rewrite a live file.
+        geo_db.and_then(|path| match unsafe { Geo::open(path) } {
             Ok(geo) => Some(geo),
             Err(e) => {
                 tracing::warn!(error = %e, path = %path.display(), "geo database not loaded");
@@ -154,28 +155,26 @@ impl Insights {
         events: &[RawEvent<'_>],
     ) {
         let ip = self.client_ip(headers);
-        let user_agent = header(headers, USER_AGENT);
-        let accept_language = header(headers, ACCEPT_LANGUAGE);
+        let user_agent = header(headers, USER_AGENT).unwrap_or("");
+        let accept_language = header(headers, ACCEPT_LANGUAGE).unwrap_or("");
         for raw in events {
-            let input = Input {
-                client_id: raw.id,
+            let context = capture::build(
+                raw.id,
                 site,
-                ts: timestamp(raw.t, now),
+                timestamp(raw.t, now),
+                user_agent,
+                accept_language,
                 ip,
                 ip_mode,
                 consent,
-                user_agent,
-                accept_language,
-                screen_w: raw
-                    .sw
-                    .and_then(|w| i16::try_from(w).ok())
-                    .filter(|w| *w > 0),
-                utm_term: raw.ut.as_deref(),
-                utm_content: raw.ux.as_deref(),
-            };
+                raw.sw.and_then(|w| i16::try_from(w).ok()).filter(|w| *w > 0),
+                raw.ut.as_deref(),
+                raw.ux.as_deref(),
+                self.geo.as_ref(),
+            );
             if self
                 .writer
-                .try_submit(capture::build(&input, self.geo.as_ref()))
+                .try_submit(context)
                 .is_err()
             {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -201,14 +200,6 @@ pub async fn capture(
     let mode = app.insights.ip_mode(&app.pool, tenant).await;
     app.insights
         .submit(mode, site, headers, consent, now, events);
-}
-
-/// Retention: event_context rows older than `cutoff`.
-pub async fn purge(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<u64, sqlx::Error> {
-    let done = sqlx::query!("DELETE FROM event_context WHERE ts < $1", cutoff)
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected())
 }
 
 /// Mounted under the /api CSRF guard.
