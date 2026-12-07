@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SHOW synchronous_commit",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "synchronous_commit",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4c34147dc929c310269ce78d694c24c6040f3787fc51d06728acb535b4f547b2"
+}

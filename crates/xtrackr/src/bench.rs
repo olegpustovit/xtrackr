@@ -1,19 +1,25 @@
 //! Ingest throughput and latency benchmark.
 mod core;
 mod http;
+mod orders;
 mod process;
+mod report;
 
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use uuid::Uuid;
 
 const USAGE: &str = "xtrackr bench --mode core|http [--events N] [--concurrency N] [--seed N]
-    [--site HOST] [--out FILE] [--database-url URL]
+    [--site HOST] --database-url URL --postgres-container NAME [--out FILE]
+    orders: xtrackr bench orders --database-url URL
     core: [--reset] [--batch N] [--queue N] [--flush MS]
-    http: --url http://HOST[:PORT] [--per-request N] [--server-pid PID]";
+    http: --url http://HOST[:PORT] [--per-request N] --server-pid PID";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -28,7 +34,8 @@ struct Config<'a> {
     seed: u64,
     site: &'a str,
     out: Option<&'a str>,
-    database_url: Option<&'a str>,
+    database_url: &'a str,
+    postgres_container: &'a str,
     reset: bool,
     batch: usize,
     queue: usize,
@@ -80,7 +87,12 @@ impl<'a> Config<'a> {
                 .context("invalid --seed")?,
             site,
             out: flags.remove("--out"),
-            database_url: flags.remove("--database-url"),
+            database_url: flags
+                .remove("--database-url")
+                .context("missing --database-url")?,
+            postgres_container: flags
+                .remove("--postgres-container")
+                .context("missing --postgres-container")?,
             reset: false,
             batch: 1_000,
             queue: 8_192,
@@ -121,6 +133,10 @@ impl<'a> Config<'a> {
                         Ok::<_, anyhow::Error>(pid)
                     })
                     .transpose()?;
+                ensure!(
+                    config.server_pid.is_some(),
+                    "HTTP mode requires --server-pid"
+                );
             }
         }
         ensure!(
@@ -161,6 +177,7 @@ fn event_id(seed: u64, index: usize) -> Uuid {
 
 struct Measurement {
     elapsed: Duration,
+    committed: i64,
     samples: Vec<Duration>,
     before: process::Snapshot,
     after: process::Snapshot,
@@ -176,78 +193,20 @@ fn percentiles(samples: &mut [Duration]) -> [f64; 3] {
     })
 }
 
-async fn postgres_version(pool: &PgPool) -> Result<String> {
-    sqlx::query_scalar("SELECT current_setting('server_version')")
-        .fetch_one(pool)
-        .await
-        .context("read PostgreSQL server_version")
-}
-
-#[allow(dead_code, reason = "the CLI dispatch is wired on the server branch")]
 pub async fn run(args: &[String]) -> Result<()> {
     if matches!(args, [flag] if flag == "--help" || flag == "-h") {
         println!("{USAGE}");
         return Ok(());
     }
-    let config = Config::parse(args)?;
-    let (mut measured, postgres, server) = match config.mode {
-        Mode::Core => core::run(&config).await?,
-        Mode::Http => {
-            let postgres = if let Some(url) = config.database_url {
-                let pool = PgPoolOptions::new()
-                    .max_connections(1)
-                    .connect(url)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("could not connect to PostgreSQL"))?;
-                Some(postgres_version(&pool).await?)
-            } else {
-                None
-            };
-            let (measured, server) = http::run(&config).await?;
-            (measured, postgres, server)
-        }
-    };
-    let [p50, p95, p99] = percentiles(&mut measured.samples);
-    let seconds = measured.elapsed.as_secs_f64();
-    let mut redact = false;
-    let command: Vec<_> = std::env::args_os()
-        .map(|arg| {
-            let arg = arg.to_string_lossy();
-            let value = if redact {
-                "<redacted>".into()
-            } else {
-                arg.to_string()
-            };
-            redact = arg == "--database-url" && !redact;
-            value
-        })
-        .collect();
-    let report = json!({
-        "mode": match config.mode { Mode::Core => "core", Mode::Http => "http" },
-        "command": command,
-        "machine": process::machine()?,
-        "versions": {
-            "xtrackr_git_sha": option_env!("XTRACKR_BUILD_SHA"),
-            "postgresql": postgres,
-        },
-        "events": config.events,
-        "elapsed_seconds": seconds,
-        "events_per_second": config.events as f64 / seconds,
-        "latency_ms": {
-            "kind": match config.mode { Mode::Core => "submit_group_to_flush", Mode::Http => "http_request" },
-            "samples": measured.samples.len(), "p50": p50, "p95": p95, "p99": p99,
-        },
-        "process": process::report(measured.before, measured.after),
-        "server_process": server,
-    });
-    let output = serde_json::to_string_pretty(&report)?
-        + "
-";
-    if let Some(path) = config.out {
-        std::fs::write(path, &output).context("write benchmark report")?;
+    if args.first().is_some_and(|arg| arg == "orders") {
+        let [_, flag, url] = args else {
+            bail!("{USAGE}");
+        };
+        ensure!(flag == "--database-url", "{USAGE}");
+        report::local_database(url, &["xtrackr", "xtrackr_bench"])?;
+        return orders::run(url).await;
     }
-    print!("{output}");
-    Ok(())
+    report::run(Config::parse(args)?).await
 }
 
 #[cfg(test)]
@@ -262,12 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn event_ids_keep_each_seed_in_its_own_range() {
+        for seed in [0, 15, 16, 4095, 4096, 65535, 65536, u64::MAX - 1] {
+            assert!(event_id(seed, 0) < event_id(seed, 100));
+            assert!(event_id(seed, (1 << 58) - 1) < event_id(seed + 1, 0));
+        }
+    }
+
+    #[test]
     fn parse_and_partition_http_options() {
         let args = [
             "--mode",
             "http",
             "--url",
             "http://localhost",
+            "--database-url",
+            "postgres://localhost/xtrackr_bench",
+            "--postgres-container",
+            "bench-db",
+            "--server-pid",
+            "1",
             "--events",
             "103",
             "--per-request",

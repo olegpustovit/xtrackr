@@ -1,39 +1,62 @@
-# Benchmark the ingest path
+# Local order scenarios and ingest benchmarks
 
-Build with `cargo build --release -p xtrackr` and run on Linux. Use a dedicated test database and site.
+Run these commands from the workspace root on Linux. They use the debug binary for small examples. For a release build, use `cargo build --release -p xtrackr` and `target/release/xtrackr`.
 
-## Core mode
+## RQ2 order merging
 
-```sh
-./target/release/xtrackr bench --mode core --database-url "$BENCH_DATABASE_URL" \
-  --events 1000000 --concurrency 4 --batch 1000 --queue 8192 --flush 50 \
-  --seed 1 --out core.json
-```
-
-Core mode applies the embedded migrations and checks that all five analytics tables are empty. With `--reset` it truncates those tables and restarts their sequences before timing. Use the database exclusively for the run. The command leaves the generated rows in place and verifies the row count after timing.
-
-Producers wait for space in the bounded ingest queue. After submitting up to `--batch` events, each producer calls `flush()` before starting its next group. Core latency runs from the first submit in a producer group through the flush acknowledgement. It includes queue backpressure, batching, and PostgreSQL writes. Concurrent producers can share actual inserts. The writer uses `--batch` as its maximum insert size and `--flush` as its partial-batch timer in milliseconds. Throughput includes all flushes.
-
-## HTTP mode
-
-Start the real server separately with the benchmark site configured, then run:
+Set `DATABASE_URL` from your local dev `.env`. The URL must name the local `xtrackr` or `xtrackr_bench` database.
 
 ```sh
-./target/release/xtrackr bench --mode http --url http://127.0.0.1:8080 \
-  --site example.com --events 100000 --concurrency 4 --per-request 50 \
-  --server-pid "$SERVER_PID" --database-url "$BENCH_DATABASE_URL" --out http.json
+cargo build -p xtrackr
+set -a
+. ./.env
+set +a
+target/debug/xtrackr bench orders --database-url "$DATABASE_URL"
+cargo t -p xtrackr all_order_scenarios
 ```
 
-Each worker opens one TCP connection before timing and sends sequential HTTP/1.1 requests to `POST /e` over keep-alive. The client accepts direct plain HTTP origins and expects a Content-Length response. Each request carries up to 50 events and the final request may carry fewer. Use a fresh database or a different seed for each run to avoid server-side deduplication. An HTTP error such as queue saturation (503) aborts the run. HTTP throughput counts events acknowledged by the server. Request latency measures from socket write through the complete response, excluding JSON encoding. Pending server-side flushes can finish after measurement.
+The command writes synthetic reports through the canonical order writer in PostgreSQL. It prints one row per scenario and exits with an error if any check fails. `P` means pixel and `W` means webhook. The 52 sequences include both sources and zero to three interchangeable retries. Two more cases release concurrent writers from one barrier. The lost acknowledgement cases model a committed first write followed by redelivery of the same report. The two missing-source cases send just one report. The command deletes its fixture rows under a randomly generated site when it finishes.
 
-`--server-pid` enables local server process accounting. The optional HTTP `--database-url` reads PostgreSQL's version outside the measurement. Point it at the server's database for accurate metadata.
+Attribution checks browser ID, path, referrer, and all three UTM fields against the pixel, or expects nulls when the pixel is missing. Order fields check customer ID, amount in minor units, and currency against the webhook. Without a webhook, the expected values are the pixel amount and currency with a null customer ID. Delivery metadata checks source membership, report count, and first and last report timestamps. Every case expects one canonical row. The cases exercise the database merge with reports shaped like the handlers' output. They simulate acknowledgement loss at that boundary.
 
-## Reading the report
+## RQ3 dedicated database
 
-- `events_per_second` divides the requested event count by the measured wall time. HTTP throughput includes request construction. Workers are capped at the number of events (core) or requests (HTTP).
-- `latency_ms` gives nearest-rank p50, p95 and p99 and the sample count. Each flush group or HTTP request contributes one sample, regardless of its event count.
-- `process` and optional `server_process` contain cumulative user and system CPU time and current and high-water RSS before and after the run. Run CPU values are differences in seconds. RSS is in bytes and the high-water mark covers the process lifetime. The core process counters exclude PostgreSQL.
-- `machine` describes the benchmark client machine. `cores` is available logical parallelism. `versions` records PostgreSQL and the benchmark binary's build SHA when available.
-- `command` records argv in order with the database URL redacted. The same seed and event index always produce the same event ID. The event timestamp comes from the start of each run so that the server accepts it as current.
+The dev test container disables WAL durability settings for tests. Start a separate local container for RQ3 and wait until it is ready.
 
-JSON goes to stdout and, when supplied, to `--out`. Run `xtrackr bench --help` for the option list.
+```sh
+docker run -d --name xtrackr-bench-pg -e POSTGRES_USER=xtrackr -e POSTGRES_PASSWORD=xtrackr -e POSTGRES_DB=xtrackr_bench -p 172.17.0.1:55441:5432 postgres:18
+docker exec xtrackr-bench-pg pg_isready -U xtrackr -d xtrackr_bench
+export BENCH_DATABASE_URL=postgres://xtrackr:xtrackr@172.17.0.1:55441/xtrackr_bench
+mkdir -p target/bench-example
+target/debug/xtrackr bench --mode core --database-url "$BENCH_DATABASE_URL" --postgres-container xtrackr-bench-pg --events 1000 --concurrency 2 --batch 100 --queue 256 --flush 10 --seed 1 --out target/bench-example/core.json
+```
+
+Core mode applies migrations, registers the benchmark site, and checks that the analytics tables are empty before the first repetition. On a reused benchmark database, pass `--reset` to truncate events, orders, browser links, identifiers, and customers and restart their sequences once before timing. The five repetitions use consecutive seeds and leave their rows in the database. All repeats use the same binary and database server. Data and caches can accumulate between repetitions. Use the database exclusively for the benchmark and keep its settings fixed.
+
+### HTTP mode
+
+Run the core command once first to create the schema and the default `example.com` site. Run both the HTTP server and benchmark on the same host and point both at the same database URL and role. Use the supplied container name for the PostgreSQL instance behind that URL.
+
+```sh
+XTRACKR_DATABASE_URL="$BENCH_DATABASE_URL" XTRACKR_PUBLIC_URL=http://127.0.0.1:18790 XTRACKR_ADDR=127.0.0.1:18790 XTRACKR_ID_KEY=local-benchmark-only-0123456789abcdef XTRACKR_FLUSH_MS=10 target/debug/xtrackr serve &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+until curl --fail --silent http://127.0.0.1:18790/healthz >/dev/null; do kill -0 "$SERVER_PID" || exit 1; sleep 0.1; done
+target/debug/xtrackr bench --mode http --url http://127.0.0.1:18790 --server-pid "$SERVER_PID" --database-url "$BENCH_DATABASE_URL" --postgres-container xtrackr-bench-pg --events 1000 --concurrency 2 --per-request 50 --seed 11 --out target/bench-example/http.json
+kill "$SERVER_PID"
+wait "$SERVER_PID"
+trap - EXIT
+```
+
+Use a fresh seed range for each HTTP invocation. Each worker opens a loopback connection before timing and uses HTTP/1.1 keep-alive to send batches to `POST /e`. Any non-200 response aborts the run. The server process must stay up for all five repetitions.
+
+### Metrics and output
+
+- **Committed events.** A separate PostgreSQL read counts rows for the configured site in the exact UUID range assigned to each repetition. The count must be zero before the run and match the requested number afterward. Failed writes, duplicates, and HTTP acknowledgements without a committed row cannot increase the count. The command refuses to report durable rates unless `SHOW fsync` and `SHOW full_page_writes` return `on` and `SHOW synchronous_commit` enables synchronous local commit. It also records `SHOW wal_sync_method` and `SHOW server_version` from PostgreSQL. The benchmark does not test recovery after a crash.
+- **Elapsed seconds and committed events/s.** Each rate divides committed rows by wall-clock seconds. Core times producer startup through all flush acknowledgements and checks the count outside that interval. HTTP times worker startup through request completion and observation of all committed rows. It polls every 5 ms after responses and fails if rows are still missing after 30 seconds. HTTP elapsed time includes the final observation query and any polling delay. Setup, Docker memory sampling and report writing are outside the throughput interval.
+- **Latency.** Each core sample runs from the first submit in a producer group of up to `--batch` events through its flush acknowledgement. It includes queue backpressure and database writes. Each HTTP sample measures socket write through the complete response, excluding JSON encoding and the final commit check. One group or request gives one sample. p50, p95 and p99 use the nearest rank, in milliseconds. Each aggregate mean and min–max range uses the five per-run values, including for percentiles.
+- **xtrackr memory and CPU.** The core process, or the PID supplied in HTTP mode, reports current RSS and the lifetime RSS high-water mark in bytes. User and system CPU time are cumulative seconds, and the run totals are differences between samples. These snapshots bracket the timed operation. The high-water mark can include earlier repetitions.
+- **PostgreSQL memory.** `docker stats --no-stream --format '{{.MemUsage}}' xtrackr-bench-pg` samples container memory before and after each run. The report preserves Docker's usage and limit string, including units. This is container-level accounting and includes PostgreSQL's auxiliary processes. Values are snapshots.
+- **Host and version.** `machine` gives CPU model, available logical cores, host RAM from `/proc/meminfo`, and kernel release. `loadavg` records the full `/proc/loadavg` line before and after each repetition. The report includes the benchmark binary's build SHA and argv with the database URL redacted.
+
+JSON goes to stdout and to `--out` when supplied. With `--out FILE`, the Markdown summary goes to `FILE.md`. Otherwise the summary goes to stderr. See [the local example](bench-results/2026-12-07-local/README.md).

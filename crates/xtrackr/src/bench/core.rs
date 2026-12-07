@@ -2,33 +2,16 @@ use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use tokio::task::JoinSet;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use xtrackr_core::{
-    components::event::{BrowserFamily, Event, Ingest, IngestConfig},
-    db,
-};
+use xtrackr_core::components::event::{BrowserFamily, Event, Ingest, IngestConfig};
 
-use super::{Config, Instant, Measurement, event_id, postgres_version, process};
+use super::{Config, Instant, Measurement, event_id, process, report};
 
-pub(super) async fn run(
-    config: &Config<'_>,
-) -> Result<(Measurement, Option<String>, Option<serde_json::Value>)> {
-    let url = config
-        .database_url
-        .context("core mode requires --database-url")?;
-    let pool = db::connect(url, 3)
-        .await
-        .map_err(|_| anyhow::anyhow!("could not connect to or migrate benchmark database"))?;
-    let mut guard = pool.acquire().await?;
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(1481921106, 1)")
-        .fetch_one(&mut *guard)
-        .await?;
-    ensure!(locked, "another core benchmark is using this database");
-    let postgres = postgres_version(&pool).await?;
+pub(super) async fn prepare(config: &Config<'_>, pool: &sqlx::PgPool) -> Result<()> {
     if config.reset {
         sqlx::query(
             "TRUNCATE events, orders, browser_customers, identifiers, customers RESTART IDENTITY",
         )
-        .execute(&mut *guard)
+        .execute(pool)
         .await
         .context("reset benchmark tables")?;
     } else {
@@ -37,7 +20,7 @@ pub(super) async fn run(
             OR EXISTS (SELECT 1 FROM browser_customers) OR EXISTS (SELECT 1 FROM identifiers)
             OR EXISTS (SELECT 1 FROM customers))",
         )
-        .fetch_one(&mut *guard)
+        .fetch_one(pool)
         .await?;
         ensure!(
             empty,
@@ -55,10 +38,14 @@ pub(super) async fn run(
          SELECT $1, id, now() FROM tenant",
         config.site,
     )
-    .execute(&mut *guard)
+    .execute(pool)
     .await
     .context("register benchmark site")?;
 
+    Ok(())
+}
+
+pub(super) async fn run(config: &Config<'_>, pool: &sqlx::PgPool) -> Result<Measurement> {
     let tracker = TaskTracker::new();
     let cancel = CancellationToken::new();
     let ingest = Ingest::spawn(
@@ -133,22 +120,17 @@ pub(super) async fn run(
     tracker.close();
     tracker.wait().await;
     result?;
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
-        .fetch_one(&mut *guard)
-        .await?;
+    let committed = report::committed(pool, config).await?;
     ensure!(
-        usize::try_from(count).ok() == Some(config.events),
-        "durable event count mismatch: expected {}, got {count}",
+        committed as usize == config.events,
+        "committed event count mismatch: expected {}, got {committed}",
         config.events
     );
-    Ok((
-        Measurement {
-            elapsed,
-            samples,
-            before,
-            after: after?,
-        },
-        Some(postgres),
-        None,
-    ))
+    Ok(Measurement {
+        elapsed,
+        committed,
+        samples,
+        before,
+        after: after?,
+    })
 }

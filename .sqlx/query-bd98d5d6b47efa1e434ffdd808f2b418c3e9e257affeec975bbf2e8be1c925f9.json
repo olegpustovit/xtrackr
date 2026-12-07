@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SHOW fsync",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "fsync",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bd98d5d6b47efa1e434ffdd808f2b418c3e9e257affeec975bbf2e8be1c925f9"
+}
