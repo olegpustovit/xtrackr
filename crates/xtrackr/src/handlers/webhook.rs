@@ -1,6 +1,7 @@
-//! POST /webhook/order: the shop back end reports an order.
+//! POST /webhook/order: a shop back end reports an order with its workspace's token.
 use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -30,19 +31,24 @@ pub async fn order(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    if !app.keys.webhook_enabled() {
-        return Err(ApiError::NotFound);
-    }
-    if !app.keys.webhook_ok(&headers) {
-        return Err(ApiError::Unauthorized);
-    }
+    const BAD_TOKEN: ApiError = ApiError::Unauthorized("missing or invalid webhook token");
+    let token = bearer(&headers).ok_or(BAD_TOKEN)?;
+    let tenant = app
+        .accounts
+        .tenant_by_webhook_token(token)
+        .await?
+        .ok_or(BAD_TOKEN)?;
     let b: OrderBody = parse(&body)?;
-    let report = report(&b, |s| app.site(s))?;
+    let site = match app.site(&b.site) {
+        Some((host, owner)) if owner == tenant => host,
+        _ => return Err(ApiError::Forbidden("site is not in this workspace")),
+    };
+    let report = report(&b, &site)?;
     let ids = identifiers(b.email.as_ref(), b.phone.as_ref())?;
     let customer_id = if ids.is_empty() {
         None
     } else {
-        match app.identity.identify(&[], &ids, report.at).await {
+        match app.identify(tenant, &[], &ids, report.at).await {
             Ok(r) => Some(r.customer_id),
             Err(IdentityError::Empty) => None,
             Err(e) => return Err(ApiError::internal("identify order customer", e)),
@@ -60,11 +66,17 @@ pub async fn order(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn report<'s>(
-    b: &OrderBody<'_>,
-    site: impl Fn(&str) -> Option<&'s str>,
-) -> Result<OrderReport, ApiError> {
-    let site = site(&b.site).ok_or(ApiError::BadRequest("unknown site"))?;
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let token = headers
+        .get(AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?
+        .trim();
+    (!token.is_empty()).then_some(token)
+}
+
+fn report(b: &OrderBody<'_>, site: &str) -> Result<OrderReport, ApiError> {
     let order_id = text(&b.order_id, ORDER_MAX).ok_or(ApiError::BadRequest("order_id"))?;
     let currency = match b.currency.as_deref() {
         None => None,
@@ -93,7 +105,7 @@ mod tests {
 
     fn run(json: &str) -> Result<OrderReport, ApiError> {
         let b: OrderBody = parse(json.as_bytes())?;
-        report(&b, |s| (s == "example.com").then_some("example.com"))
+        report(&b, "example.com")
     }
 
     #[test]
@@ -114,9 +126,21 @@ mod tests {
     }
 
     #[test]
+    fn bearer_token() {
+        let h = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(AUTHORIZATION, v.parse().unwrap());
+            h
+        };
+        assert_eq!(bearer(&h("Bearer abc ")), Some("abc"));
+        assert_eq!(bearer(&h("Bearer  ")), None);
+        assert_eq!(bearer(&h("abc")), None);
+        assert_eq!(bearer(&HeaderMap::new()), None);
+    }
+
+    #[test]
     fn rejects_bad_webhook_bodies() {
         for bad in [
-            r#"{"site":"other.com","order_id":"A"}"#,
             r#"{"site":"example.com","order_id":""}"#,
             r#"{"site":"example.com","order_id":"A","currency":"EURO"}"#,
             r#"{"site":"example.com","order_id":"A","at":"yesterday"}"#,

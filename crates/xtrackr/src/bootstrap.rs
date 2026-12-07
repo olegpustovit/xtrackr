@@ -1,4 +1,4 @@
-//! Composition: pool, ingest writer, identity, retention, HTTP server and graceful shutdown.
+//! Composition: pool, ingest writer, identity, accounts, retention, HTTP server and graceful shutdown.
 use std::time::Duration;
 
 use anyhow::Context;
@@ -8,6 +8,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use xtrackr_core::components::account::{Accounts, SiteDirectory};
 use xtrackr_core::components::event::{Ingest, IngestConfig};
 use xtrackr_core::components::identity::{IdentifierHasher, Identity};
 use xtrackr_core::components::retention;
@@ -46,17 +47,32 @@ pub async fn serve() -> anyhow::Result<()> {
         IdentifierHasher::new(&config.id_key),
         config.phone_cc.clone(),
     );
+    let sites = SiteDirectory::load(&pool).await.context("load sites")?;
     tracker.spawn(retention_task(
         pool.clone(),
         config.retention_days,
         cancel.clone(),
     ));
 
-    let app = App::new(&config, pool.clone(), ingest, identity, tracker.clone())?;
+    #[allow(unused_mut)]
+    let mut app = App::new(
+        &config,
+        pool.clone(),
+        ingest,
+        identity,
+        sites,
+        tracker.clone(),
+    )?;
+    #[cfg(feature = "oidc")]
+    {
+        app.oidc = crate::handlers::oidc::setup(&config).await;
+    }
+    let oidc = app.oidc_label().is_some();
+    let app = std::sync::Arc::new(app);
     let listener = TcpListener::bind(config.addr)
         .await
         .with_context(|| format!("bind {}", config.addr))?;
-    tracing::info!(addr = %config.addr, sites = config.sites.len(), sha = env!("XTRACKR_BUILD_SHA"), "listening");
+    tracing::info!(addr = %config.addr, signup = config.signup_open, oidc, sha = env!("XTRACKR_BUILD_SHA"), "listening");
 
     let shutdown = cancel.clone();
     let served = axum::serve(listener, routes::router(app))
@@ -106,8 +122,9 @@ async fn wait_for_signal() {
     }
 }
 
-/// Purge old rows once at startup and then daily.
+/// Purge old rows and expired dashboard sessions once at startup and then daily.
 async fn retention_task(pool: PgPool, days: u32, cancel: CancellationToken) {
+    let accounts = Accounts::new(pool.clone());
     let mut tick = tokio::time::interval(RETENTION_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -115,13 +132,22 @@ async fn retention_task(pool: PgPool, days: u32, cancel: CancellationToken) {
             () = cancel.cancelled() => return,
             _ = tick.tick() => {}
         }
+        let now = Utc::now();
         match cancel
-            .run_until_cancelled(retention::purge(&pool, days, Utc::now()))
+            .run_until_cancelled(retention::purge(&pool, days, now))
             .await
         {
             None => return,
             Some(Ok(deleted)) => tracing::info!(deleted, days, "retention purge"),
             Some(Err(e)) => tracing::error!(error = %e, "retention purge failed"),
+        }
+        match cancel
+            .run_until_cancelled(accounts.purge_sessions(now))
+            .await
+        {
+            None => return,
+            Some(Ok(deleted)) => tracing::info!(deleted, "expired sessions purged"),
+            Some(Err(e)) => tracing::error!(error = %e, "session purge failed"),
         }
     }
 }

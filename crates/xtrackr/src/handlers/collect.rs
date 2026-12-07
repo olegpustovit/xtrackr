@@ -71,7 +71,7 @@ pub async fn events(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let batch: Batch = parse(&body)?;
-    let site = app
+    let (site, tenant) = app
         .site(&batch.site)
         .ok_or(ApiError::BadRequest("unknown site"))?;
     if batch.events.len() > MAX_EVENTS {
@@ -99,7 +99,7 @@ pub async fn events(
         .and_then(|v| v.to_str().ok())
         .map_or(BrowserFamily::Other, BrowserFamily::from_user_agent);
     let ctx = Ctx {
-        site,
+        site: &site,
         browser,
         family,
         now: Utc::now(),
@@ -129,7 +129,7 @@ pub async fn events(
         let bg = app.clone();
         let at = ctx.now;
         app.tracker.spawn(async move {
-            if let Err(e) = bg.identity.identify(&[c, l], &[], at).await {
+            if let Err(e) = bg.identify(tenant, &[c, l], &[], at).await {
                 tracing::error!(error = %e, "browser link merge failed");
             }
         });
@@ -241,7 +241,8 @@ pub async fn identify(
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
     let b: IdentifyBody = parse(&body)?;
-    app.site(&b.site)
+    let (_, tenant) = app
+        .site(&b.site)
         .ok_or(ApiError::BadRequest("unknown site"))?;
     let ids = identifiers(b.email.as_ref(), b.phone.as_ref())?;
     let Some(browser) = cookie(&headers, ID_COOKIE).and_then(|v| Uuid::parse_str(v).ok()) else {
@@ -250,7 +251,7 @@ pub async fn identify(
     if ids.is_empty() {
         return Ok(StatusCode::NO_CONTENT);
     }
-    match app.identity.identify(&[browser], &ids, Utc::now()).await {
+    match app.identify(tenant, &[browser], &ids, Utc::now()).await {
         Ok(_) | Err(IdentityError::Empty) => Ok(StatusCode::NO_CONTENT),
         Err(e) => Err(ApiError::internal("identify", e)),
     }

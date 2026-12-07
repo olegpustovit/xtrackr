@@ -1,35 +1,49 @@
 //! HTTP handlers, shared state, errors and input helpers.
-pub mod admin;
+pub mod account;
 pub mod assets;
 pub mod auth;
 pub mod collect;
+#[cfg(feature = "oidc")]
+pub mod oidc;
+pub mod report;
 pub mod webhook;
 
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use axum::Json;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde::de::{Deserializer, Visitor};
 use sqlx::PgPool;
 use tokio_util::task::TaskTracker;
+use uuid::Uuid;
+use xtrackr_core::components::account::{AccountError, Accounts, SiteDirectory};
 use xtrackr_core::components::event::Ingest;
-use xtrackr_core::components::identity::{IdentifierKind, Identity};
+use xtrackr_core::components::identity::{IdentifierKind, Identity, IdentityError, Resolution};
 
-use crate::config::Config;
-use auth::{IdCookie, Keys};
+use crate::config::{Config, PublicUrl};
+use auth::IdCookie;
 
 pub struct App {
     pub pool: PgPool,
     pub ingest: Ingest,
     pub identity: Identity,
+    pub accounts: Accounts,
+    /// Site host -> tenant, for ingest.
+    pub sites: SiteDirectory,
     /// Background work that must finish before shutdown (identity merges).
     pub tracker: TaskTracker,
-    pub keys: Keys,
     pub id_cookie: IdCookie,
-    sites: Box<[String]>,
+    pub public: PublicUrl,
+    pub signup_open: bool,
+    pub session_days: u32,
+    /// None when OIDC is not configured or discovery failed.
+    #[cfg(feature = "oidc")]
+    pub oidc: Option<oidc::Oidc>,
 }
 
 pub type AppState = Arc<App>;
@@ -40,48 +54,104 @@ impl App {
         pool: PgPool,
         ingest: Ingest,
         identity: Identity,
+        sites: SiteDirectory,
         tracker: TaskTracker,
-    ) -> anyhow::Result<AppState> {
-        Ok(Arc::new(Self {
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            accounts: Accounts::new(pool.clone()),
             pool,
             ingest,
             identity,
+            sites,
             tracker,
-            keys: Keys::new(
-                &config.id_key,
-                &config.admin_token,
-                config.webhook_token.as_deref(),
-            )?,
             id_cookie: IdCookie::new(config.cookie_days, config.cookie_domain.as_deref())?,
-            sites: config.sites.clone().into_boxed_slice(),
-        }))
+            public: config.public.clone(),
+            signup_open: config.signup_open,
+            session_days: config.session_days,
+            #[cfg(feature = "oidc")]
+            oidc: None,
+        })
     }
 
-    /// The configured (canonical) host when `site` is allowed.
-    pub fn site(&self, site: &str) -> Option<&str> {
-        find_site(&self.sites, site)
+    /// The lower-case host and its tenant when `site` is registered.
+    pub fn site<'a>(&self, site: &'a str) -> Option<(Cow<'a, str>, i64)> {
+        let host = lower(site.trim());
+        let tenant = self.sites.tenant_of(&host)?;
+        Some((host, tenant))
+    }
+
+    /// Issuer of the OIDC provider in use.
+    pub fn oidc_issuer(&self) -> Option<&str> {
+        #[cfg(feature = "oidc")]
+        return self.oidc.as_ref().map(|o| o.issuer.as_str());
+        #[cfg(not(feature = "oidc"))]
+        None
+    }
+
+    /// Sign-in button label of the OIDC provider in use.
+    pub fn oidc_label(&self) -> Option<&str> {
+        #[cfg(feature = "oidc")]
+        return self.oidc.as_ref().map(|o| o.label.as_str());
+        #[cfg(not(feature = "oidc"))]
+        None
+    }
+
+    /// Identity resolution within one tenant.
+    pub async fn identify(
+        &self,
+        tenant: i64,
+        browsers: &[Uuid],
+        ids: &[(IdentifierKind, &str)],
+        at: DateTime<Utc>,
+    ) -> Result<Resolution, IdentityError> {
+        // Integration: pass `tenant` once Identity::identify takes it.
+        let _ = tenant;
+        self.identity.identify(browsers, ids, at).await
     }
 }
 
-fn find_site<'s>(sites: &'s [String], site: &str) -> Option<&'s str> {
-    sites
-        .iter()
-        .find(|s| s.eq_ignore_ascii_case(site))
-        .map(String::as_str)
+/// Lower-case without allocating when it already is.
+fn lower(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
 }
 
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(&'static str),
-    Unauthorized,
+    Unauthorized(&'static str),
+    Forbidden(&'static str),
     NotFound,
+    Conflict(&'static str),
     Unavailable,
     Internal(anyhow::Error),
 }
 
 impl ApiError {
+    pub const SIGNED_OUT: Self = Self::Unauthorized("not signed in");
+
     pub fn internal(context: &'static str, e: impl Into<anyhow::Error>) -> Self {
         Self::Internal(e.into().context(context))
+    }
+}
+
+impl From<AccountError> for ApiError {
+    fn from(e: AccountError) -> Self {
+        match e {
+            AccountError::InvalidUsername => {
+                Self::BadRequest("username must be 3 to 32 of a-z, 0-9, '.', '_' or '-'")
+            }
+            AccountError::WeakPassword => Self::BadRequest("password must be 10 to 256 characters"),
+            AccountError::InvalidHost => Self::BadRequest("invalid site host"),
+            AccountError::BadCredentials => Self::Unauthorized("Wrong username or password"),
+            AccountError::Forbidden => Self::Forbidden("not allowed"),
+            AccountError::NotFound => Self::NotFound,
+            AccountError::Conflict => Self::Conflict("already exists"),
+            e @ (AccountError::Hash | AccountError::Db(_)) => Self::internal("account", e),
+        }
     }
 }
 
@@ -89,8 +159,10 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, msg) = match self {
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
+            Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found"),
+            Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "busy, retry later"),
             Self::Internal(e) => {
                 // Final boundary: logged once here.
@@ -98,7 +170,12 @@ impl IntoResponse for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
             }
         };
-        (status, [(header::CACHE_CONTROL, "no-store")], msg).into_response()
+        (
+            status,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response()
     }
 }
 
@@ -240,10 +317,9 @@ mod tests {
     }
 
     #[test]
-    fn site_lookup_is_case_insensitive_and_canonical() {
-        let sites = ["example.com".to_owned()];
-        assert_eq!(find_site(&sites, "Example.COM"), Some("example.com"));
-        assert_eq!(find_site(&sites, "evil.com"), None);
+    fn lower_borrows_when_already_lower() {
+        assert!(matches!(lower("example.com"), Cow::Borrowed("example.com")));
+        assert_eq!(lower("Example.COM"), "example.com");
     }
 
     #[test]

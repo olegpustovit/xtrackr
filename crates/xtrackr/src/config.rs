@@ -11,13 +11,14 @@ const PREFIX: &str = "XTRACKR_";
 pub struct Config {
     pub database_url: String,
     pub addr: SocketAddr,
-    /// Allowed site hosts, lower-case.
-    pub sites: Vec<String>,
-    /// HMAC key for identifiers and the admin cookie.
+    /// HMAC key for identifiers; the OIDC flow-cookie key is derived from it.
     pub id_key: Vec<u8>,
-    pub admin_token: String,
-    /// None: the webhook route answers 404.
-    pub webhook_token: Option<String>,
+    pub public: PublicUrl,
+    pub signup_open: bool,
+    pub session_days: u32,
+    /// Set only when issuer and client id are configured.
+    #[cfg(feature = "oidc")]
+    pub oidc: Option<OidcConfig>,
     pub retention_days: u32,
     pub cookie_days: u32,
     pub cookie_domain: Option<String>,
@@ -27,6 +28,47 @@ pub struct Config {
     pub queue: usize,
     pub batch: usize,
     pub flush: Duration,
+}
+
+/// XTRACKR_PUBLIC_URL split into the base URL (no trailing slash) and its origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicUrl {
+    /// e.g. https://xtrackr.example.com or https://example.com/xtrackr
+    pub base: String,
+    /// scheme://host[:port], lower-case; compared with the Origin header.
+    pub origin: String,
+}
+
+impl PublicUrl {
+    fn parse(raw: &str) -> Option<Self> {
+        let base = raw.trim().trim_end_matches('/');
+        let (scheme, rest) = base.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let authority = rest.split('/').next()?;
+        let valid = matches!(scheme.as_str(), "http" | "https")
+            && !authority.is_empty()
+            && !rest.contains(['?', '#'])
+            && authority.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+            });
+        valid.then(|| Self {
+            base: base.to_owned(),
+            origin: format!("{scheme}://{}", authority.to_ascii_lowercase()),
+        })
+    }
+}
+
+#[cfg(feature = "oidc")]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub label: String,
+}
+
+/// XTRACKR_DATABASE_URL alone, for CLI commands.
+pub fn database_url() -> Result<String> {
+    var("DATABASE_URL").with_context(|| format!("{PREFIX}DATABASE_URL is required"))
 }
 
 /// XTRACKR_LOG_JSON, read before the rest so every subcommand logs the same way.
@@ -53,14 +95,23 @@ impl Config {
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let req = |name: &str| get(name).with_context(|| format!("{PREFIX}{name} is required"));
 
-        let sites: Vec<String> = req("SITES")?
-            .split(',')
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if sites.is_empty() {
-            bail!("{PREFIX}SITES must list at least one host");
-        }
+        let public = PublicUrl::parse(&req("PUBLIC_URL")?)
+            .with_context(|| format!("{PREFIX}PUBLIC_URL must be an http(s) URL"))?;
+        let signup_open = match get("SIGNUP").as_deref() {
+            None | Some("closed") => false,
+            Some("open") => true,
+            Some(_) => bail!("{PREFIX}SIGNUP must be open or closed"),
+        };
+        #[cfg(feature = "oidc")]
+        let oidc = match (get("OIDC_ISSUER"), get("OIDC_CLIENT_ID")) {
+            (Some(issuer), Some(client_id)) => Some(OidcConfig {
+                issuer,
+                client_id,
+                client_secret: get("OIDC_CLIENT_SECRET"),
+                label: get("OIDC_LABEL").unwrap_or_else(|| "Microapps ID".to_owned()),
+            }),
+            _ => None,
+        };
         let id_key = req("ID_KEY")?.into_bytes();
         if id_key.len() < 32 {
             bail!("{PREFIX}ID_KEY must be at least 32 bytes");
@@ -81,10 +132,12 @@ impl Config {
         let config = Self {
             database_url: req("DATABASE_URL")?,
             addr: num(&get, "ADDR", SocketAddr::from(([127, 0, 0, 1], 8790)))?,
-            sites,
             id_key,
-            admin_token: req("ADMIN_TOKEN")?,
-            webhook_token: get("WEBHOOK_TOKEN"),
+            public,
+            signup_open,
+            session_days: num(&get, "SESSION_DAYS", 30)?,
+            #[cfg(feature = "oidc")]
+            oidc,
             retention_days: num(&get, "RETENTION_DAYS", 395)?,
             cookie_days: num(&get, "COOKIE_DAYS", 400)?,
             cookie_domain,
@@ -105,6 +158,9 @@ impl Config {
         // Browsers cap cookie lifetime at 400 days.
         if !(1..=400).contains(&config.cookie_days) {
             bail!("{PREFIX}COOKIE_DAYS must be 1 to 400");
+        }
+        if !(1..=400).contains(&config.session_days) {
+            bail!("{PREFIX}SESSION_DAYS must be 1 to 400");
         }
         Ok(config)
     }
@@ -131,9 +187,8 @@ mod tests {
     fn load(pairs: &[(&str, &str)]) -> Result<Config> {
         let mut env: HashMap<&str, &str> = [
             ("DATABASE_URL", "postgres://x"),
-            ("SITES", "Example.com, shop.example.com,"),
+            ("PUBLIC_URL", "https://XT.example.com/"),
             ("ID_KEY", KEY),
-            ("ADMIN_TOKEN", "secret-admin"),
         ]
         .into();
         env.extend(pairs.iter().copied());
@@ -148,13 +203,23 @@ mod tests {
     fn defaults() {
         let c = load(&[]).unwrap();
         assert_eq!(c.addr.to_string(), "127.0.0.1:8790");
-        assert_eq!(c.sites, ["example.com", "shop.example.com"]);
+        assert_eq!(
+            c.public,
+            PublicUrl {
+                base: "https://XT.example.com".into(),
+                origin: "https://xt.example.com".into()
+            }
+        );
+        assert!(!c.signup_open);
+        assert_eq!(c.session_days, 30);
+        #[cfg(feature = "oidc")]
+        assert!(c.oidc.is_none());
         assert_eq!(
             (c.retention_days, c.cookie_days, c.pool, c.queue, c.batch),
             (395, 400, 4, 10_000, 500)
         );
         assert_eq!(c.flush, Duration::from_millis(200));
-        assert!(c.webhook_token.is_none() && c.cookie_domain.is_none() && c.phone_cc.is_none());
+        assert!(c.cookie_domain.is_none() && c.phone_cc.is_none());
     }
 
     #[test]
@@ -162,8 +227,11 @@ mod tests {
         let short = "short-secret-key";
         let err = format!("{:#}", load(&[("ID_KEY", short)]).err().unwrap());
         assert!(err.contains("ID_KEY") && !err.contains(short));
-        assert!(load(&[("ADMIN_TOKEN", "")]).is_err());
-        assert!(load(&[("SITES", " , ")]).is_err());
+        assert!(load(&[("PUBLIC_URL", "")]).is_err());
+        assert!(load(&[("PUBLIC_URL", "xt.example.com")]).is_err());
+        assert!(load(&[("PUBLIC_URL", "ftp://xt.example.com")]).is_err());
+        assert!(load(&[("SIGNUP", "maybe")]).is_err());
+        assert!(load(&[("SESSION_DAYS", "0")]).is_err());
         assert!(load(&[("POOL", "0")]).is_err());
         assert!(load(&[("QUEUE", "lots")]).is_err());
         assert!(load(&[("COOKIE_DAYS", "401")]).is_err());
@@ -173,5 +241,33 @@ mod tests {
             load(&[("PHONE_CC", "+380")]).unwrap().phone_cc.as_deref(),
             Some("380")
         );
+    }
+
+    #[test]
+    fn public_url_with_path_and_port() {
+        let c = load(&[
+            ("PUBLIC_URL", "http://localhost:8790/xt/"),
+            ("SIGNUP", "open"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (c.public.base.as_str(), c.public.origin.as_str()),
+            ("http://localhost:8790/xt", "http://localhost:8790")
+        );
+        assert!(c.signup_open);
+    }
+
+    #[cfg(feature = "oidc")]
+    #[test]
+    fn oidc_needs_issuer_and_client_id() {
+        let only_issuer = load(&[("OIDC_ISSUER", "https://id.example.com")]).unwrap();
+        assert!(only_issuer.oidc.is_none());
+        let c = load(&[
+            ("OIDC_ISSUER", "https://id.example.com"),
+            ("OIDC_CLIENT_ID", "xt"),
+        ])
+        .unwrap();
+        let o = c.oidc.unwrap();
+        assert_eq!((o.label.as_str(), o.client_secret), ("Microapps ID", None));
     }
 }
