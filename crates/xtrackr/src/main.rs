@@ -20,7 +20,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    init_tracing(json);
+    if args.first().is_some_and(|arg| arg == "bench") {
+        init_tracing(json, std::io::stderr);
+    } else {
+        init_tracing(json, std::io::stdout);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -54,8 +58,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn init_tracing(json: bool) {
+fn init_tracing<W>(json: bool, writer: W)
+where
+    W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
+{
     let builder = tracing_subscriber::fmt()
+        .with_writer(writer)
         .with_max_level(tracing::Level::INFO)
         .with_target(false);
     if json {

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SHOW server_version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_version",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "34271000b94491d93098c7e84559eb0002c2ddbc32d8820200fd1cb37a5f9321"
+}

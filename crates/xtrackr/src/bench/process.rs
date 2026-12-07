@@ -19,7 +19,15 @@ pub(super) fn machine() -> Result<Value> {
         .filter_map(|line| line.split_once(':'))
         .find(|(key, _)| matches!(key.trim(), "model name" | "Hardware"))
         .map(|(_, value)| value.trim());
+    let meminfo = fs::read_to_string("/proc/meminfo")?;
+    let ram_kib: u64 = meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|line| line.split_whitespace().next())
+        .context("missing MemTotal")?
+        .parse()?;
     Ok(json!({
+        "ram_bytes": ram_kib * 1024,
         "hostname": fs::read_to_string("/proc/sys/kernel/hostname")?.trim(),
         "cpu_model": cpu,
         "cores": std::thread::available_parallelism()?.get(),
@@ -106,6 +114,42 @@ fn stat(value: &str) -> Result<(u64, u64, u64)> {
     let sys = fields.next().context("missing stime")?.parse()?;
     let start = fields.nth(6).context("missing starttime")?.parse()?;
     Ok((user, sys, start))
+}
+
+pub(super) fn loadavg() -> Result<String> {
+    Ok(fs::read_to_string("/proc/loadavg")?.trim().to_owned())
+}
+
+pub(super) async fn docker_memory(container: &str) -> Result<String> {
+    ensure!(
+        !container.is_empty() && !container.starts_with('-'),
+        "invalid PostgreSQL container name"
+    );
+    let container = container.to_owned();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("timeout")
+            .args([
+                "10s",
+                "docker",
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.MemUsage}}",
+                &container,
+            ])
+            .output()
+    })
+    .await??;
+    ensure!(
+        output.status.success(),
+        "docker stats failed for PostgreSQL container"
+    );
+    let usage = std::str::from_utf8(&output.stdout)?.trim();
+    ensure!(
+        usage.split_once(" / ").is_some(),
+        "missing Docker memory usage"
+    );
+    Ok(usage.to_owned())
 }
 
 #[cfg(test)]
