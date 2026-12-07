@@ -1,4 +1,3 @@
 export XTRACKR_DATABASE_URL=postgres://xtrackr:xtrackr@172.17.0.1:55440/xtrackr
-export XTRACKR_SITES=example.com
+export XTRACKR_PUBLIC_URL=http://127.0.0.1:8790
 export XTRACKR_ID_KEY=change-me-to-32-or-more-random-bytes
-export XTRACKR_ADMIN_TOKEN=change-me

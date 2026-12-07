@@ -11,7 +11,9 @@ It is also the reference implementation for a paper on first-party tracking unde
 - **Identity resolution.** When a visitor logs in or checks out, `xt('identify', {email, phone})` normalises the identifier (lower-case email without the `+alias`, E.164 phone) and stores only a keyed HMAC-SHA256 of it. No match creates a customer, one match reuses it, several matches merge into the lowest customer ID. The merge runs in one PostgreSQL transaction, and repeating it changes nothing.
 - **Rehydration.** After identification, the browser's anonymous events from the previous 28 days are attached to the customer.
 - **Deduplication.** Events are unique by client event ID. Orders have one row per order ID, whether they come from the script, a back-end webhook or retries. The script's report keeps the attribution fields (page, referrer, UTM). The webhook's report sets the value, currency and customer. Both are single-row `INSERT ... ON CONFLICT` writes.
-- **Dashboard.** Pageviews, visitors, sessions, conversions and revenue over time, plus top pages, referrers, UTM sources and custom events. The owner logs in with a token.
+- **Workspaces.** Each workspace owns its sites, members and order-webhook token. Identity resolution never crosses workspaces: the same email on two workspaces is two customers.
+- **Dashboard.** Pageviews, visitors, sessions, conversions and revenue with the change against the previous period, a daily chart, an hour-by-weekday heatmap, and top pages, referrers, UTM sources and events. Settings cover sites with their install snippet, members, the webhook token and your account.
+- **Sign-in.** Username and password (argon2id), with optional OpenID Connect sign-in such as Microapps ID. OIDC lives in its own crate, `crates/oidc`, and the server compiles it only with the `oidc` Cargo feature (on by default). Without the feature or the `XTRACKR_OIDC_*` settings, the server has no OIDC code path.
 - **Replay harness.** `xtrackr replay` runs recorded sessions (OTTO dataset format) through the same core code without HTTP, in FPTA mode or in a plain browser-pixel baseline mode, with simulated identity loss. See [docs/replay.md](docs/replay.md).
 - **Benchmark.** `xtrackr bench` measures ingest throughput, latency percentiles, CPU time and RSS. See [docs/bench.md](docs/bench.md).
 
@@ -40,15 +42,17 @@ You need Rust 1.100 and PostgreSQL. Migrations are embedded and run at startup.
 
 ```sh
 export XTRACKR_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/xtrackr
-export XTRACKR_SITES=example.com              # allowed site hosts, comma-separated
-export XTRACKR_ID_KEY=...                     # at least 32 bytes; keys identifier hashes and the admin cookie
-export XTRACKR_ADMIN_TOKEN=...                # dashboard login
+export XTRACKR_PUBLIC_URL=https://xtrackr.example.com  # origin for the CSRF check and the OIDC callback
+export XTRACKR_ID_KEY=...                     # at least 32 bytes; keys identifier hashes and the OIDC flow cookie
+echo 'a long password' | cargo run --release -p xtrackr -- user add --username you --workspace 'My sites' --site example.com
 cargo run --release -p xtrackr                # listens on 127.0.0.1:8790
 ```
 
-Optional settings: `XTRACKR_ADDR`, `XTRACKR_WEBHOOK_TOKEN` (enables `POST /webhook/order`), `XTRACKR_RETENTION_DAYS`, `XTRACKR_COOKIE_DAYS` (400), `XTRACKR_COOKIE_DOMAIN`, `XTRACKR_PHONE_CC` (default calling code), `XTRACKR_POOL` (4), `XTRACKR_QUEUE` (10000), `XTRACKR_BATCH` (500), `XTRACKR_FLUSH_MS` (200), `XTRACKR_LOG_JSON`.
+Optional settings: `XTRACKR_ADDR`, `XTRACKR_SIGNUP` (`open` lets anyone create an account and workspace; default `closed`), `XTRACKR_SESSION_DAYS` (30), `XTRACKR_RETENTION_DAYS`, `XTRACKR_COOKIE_DAYS` (400), `XTRACKR_COOKIE_DOMAIN`, `XTRACKR_PHONE_CC` (default calling code), `XTRACKR_POOL` (4), `XTRACKR_QUEUE` (10000), `XTRACKR_BATCH` (500), `XTRACKR_FLUSH_MS` (200), `XTRACKR_LOG_JSON`.
 
-The dashboard is at `/dashboard/`.
+OIDC sign-in: `XTRACKR_OIDC_ISSUER`, `XTRACKR_OIDC_CLIENT_ID`, `XTRACKR_OIDC_CLIENT_SECRET` and `XTRACKR_OIDC_LABEL` (button text, default "Microapps ID"). Register `<XTRACKR_PUBLIC_URL>/auth/oidc/callback` with the provider.
+
+The dashboard is at `/dashboard/`. The API is described in [docs/api.md](docs/api.md).
 
 ## How ingest works
 
@@ -61,13 +65,14 @@ make db        # PostgreSQL 18 in Docker on 172.17.0.1:55440
 make check     # fmt, clippy, Rust tests (cargo t), snippet tests
 ```
 
-`cargo t` runs each test case in its own process with a hard deadline: 2 s for unit tests, 5 s for integration tests. Integration tests use a fresh migrated database per case. The dashboard source is in `crates/xtrackr/ui` (React, Vite, Bun). `bun run build` writes the three files the binary embeds.
+`cargo t` runs each test case in its own process with a hard deadline: 2 s for unit tests, 5 s for integration tests. Integration tests use a fresh migrated database per case. The dashboard source is in `crates/xtrackr/ui` (React, Vite, Bun; `bun run mock` serves it with fixture data, sign in as dev/dev). `bun run build` writes the three files the binary embeds.
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `crates/core` | Components: `event` (model, batch insert, ingest queue), `identity`, `order`, `stats`, `retention`; migrations |
+| `crates/core` | Components: `account` (workspaces, users, sites, sessions), `event` (model, batch insert, ingest queue), `identity`, `order`, `stats`, `retention`; migrations |
+| `crates/oidc` | `oidc-login`: standalone OpenID Connect sign-in library (no xtrackr dependencies) |
 | `crates/xtrackr` | Binary: HTTP server, `replay`, `bench`; the snippet in `assets/`; the dashboard in `ui/` |
 | `docs` | Protocol, snippet, replay and benchmark documentation |
 
