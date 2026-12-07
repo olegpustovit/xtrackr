@@ -15,6 +15,7 @@
   --accent: #1e4db7;
   --accent-hover: #173f99;
   --accent-soft: #e4ebf8;
+  --on-accent: #ffffff;
   --sel: #dbe5f8;
   --bar: #d3def4;
   --cmp: #9b9b95;
@@ -48,6 +49,7 @@
     --accent: #7ea4f2;
     --accent-hover: #9bb8f5;
     --accent-soft: #1f2a40;
+    --on-accent: #0c1424;
     --sel: #233250;
     --bar: #263555;
     --cmp: #6b6b66;
@@ -94,10 +96,10 @@ button, .button {
 button:hover, .button:hover { background: var(--bg-3); }
 button:disabled { opacity: 0.5; cursor: default; }
 button:disabled:hover { background: var(--surface); }
-.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .primary:hover { background: var(--accent-hover); }
 .primary:disabled:hover { background: var(--accent); }
-.primary kbd { background: transparent; border-color: color-mix(in srgb, #fff 45%, transparent); color: #fff; }
+.primary kbd { background: transparent; border-color: color-mix(in srgb, var(--on-accent) 45%, transparent); color: var(--on-accent); }
 .ghost { background: transparent; border-color: transparent; color: var(--fg-2); }
 .ghost:hover { color: var(--fg); }
 .ghost[aria-pressed="true"] { color: var(--accent); }
@@ -220,6 +222,7 @@ select { padding-right: 2px; }
 .chart .bar { fill: var(--accent); }
 .chart .blabel { font-size: 11.5px; fill: var(--fg-2); }
 .chart.bars { overflow: auto; padding: 4px 8px; }
+.chart.bars .bar { opacity: 0.85; }
 .tip {
   position: absolute; top: 8px; z-index: 2; min-width: 160px; padding: 4px 8px; pointer-events: none;
   border: 1px solid var(--line-2); background: var(--surface); font-size: 12px;
@@ -311,7 +314,7 @@ select { padding-right: 2px; }
 .form { display: grid; gap: 12px; }
 .field { display: grid; gap: 4px; min-width: 0; }
 .label { font-size: 12px; font-weight: 500; color: var(--fg-2); }
-.field input { height: 28px; }
+.auth .field input { height: 28px; }
 .auth button, .auth .button { height: 28px; }
 .hint { font-size: 11.5px; color: var(--fg-3); }
 .or { display: flex; align-items: center; gap: 8px; color: var(--fg-3); font-size: 11.5px; }
