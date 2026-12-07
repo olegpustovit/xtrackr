@@ -4,3 +4,4 @@
 /crates/xtrackr/ui/node_modules
 /bench-out
 /replay-out
+tools/t/Cargo.lock
