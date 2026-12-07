@@ -1,22 +1,23 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username, password_hash, created_at) VALUES ($1, $2, $3) RETURNING id",
+  "query": "INSERT INTO memberships (tenant_id, user_id, role, created_at) SELECT $1, id, $3, $4 FROM users WHERE email = $2 RETURNING user_id",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "user_id",
         "type_info": "Int8",
         "origin": {
           "Table": {
-            "table": "users",
-            "name": "id"
+            "table": "memberships",
+            "name": "user_id"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
+        "Int8",
         "Text",
         "Text",
         "Timestamptz"
@@ -26,5 +27,5 @@
       false
     ]
   },
-  "hash": "ca74db615d11b8f1093d3587018332fa92f98ce31007cf2348da3b1f2bd39ab4"
+  "hash": "63442489bc811df3132f4bdf1819fa321f8e5849078fb65c6ef36a1f61759d63"
 }

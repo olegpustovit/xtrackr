@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT u.id, u.username, u.password_hash IS NOT NULL AS \"has_password!\"\n       FROM sessions s JOIN users u ON u.id = s.user_id\n       WHERE s.token_hash = $1 AND s.expires_at > $2",
+  "query": "SELECT id, email, password_hash FROM users WHERE email = $1",
   "describe": {
     "columns": [
       {
@@ -16,33 +16,37 @@
       },
       {
         "ordinal": 1,
-        "name": "username",
+        "name": "email",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "username"
+            "name": "email"
           }
         }
       },
       {
         "ordinal": 2,
-        "name": "has_password!",
-        "type_info": "Bool",
-        "origin": "Expression"
+        "name": "password_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "password_hash"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Bytea",
-        "Timestamptz"
+        "Text"
       ]
     },
     "nullable": [
       false,
       false,
-      null
+      true
     ]
   },
-  "hash": "c29a57ce2bf556b698a4b4dac5e43680e60ca5651ffcfb0efe00d0502dfe0cb6"
+  "hash": "d117f40aa89004a4603c600ab467005e9b187afe2b69e288fedfec9c6b96f754"
 }

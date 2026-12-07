@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.user_id, u.username, m.role AS \"role!: Role\"\n       FROM memberships m JOIN users u ON u.id = m.user_id\n       WHERE m.tenant_id = $1 AND EXISTS (\n           SELECT 1 FROM memberships WHERE tenant_id = $1 AND user_id = $2\n       ) ORDER BY u.username",
+  "query": "SELECT m.user_id, u.email, m.role AS \"role!: Role\"\n       FROM memberships m JOIN users u ON u.id = m.user_id\n       WHERE m.tenant_id = $1 AND EXISTS (\n           SELECT 1 FROM memberships WHERE tenant_id = $1 AND user_id = $2\n       ) ORDER BY u.email",
   "describe": {
     "columns": [
       {
@@ -16,12 +16,12 @@
       },
       {
         "ordinal": 1,
-        "name": "username",
+        "name": "email",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "users",
-            "name": "username"
+            "name": "email"
           }
         }
       },
@@ -49,5 +49,5 @@
       false
     ]
   },
-  "hash": "bbdd735741754c5c562f6a866b913fb010020b6011cf13201efa475337f7810c"
+  "hash": "c4ca4f46a789c07c478f653874088aba9d2e6b431a8fc62d6e8154efb13c80fa"
 }

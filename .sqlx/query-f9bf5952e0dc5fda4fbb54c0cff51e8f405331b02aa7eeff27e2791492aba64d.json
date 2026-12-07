@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO users (username, created_at) VALUES ($1, $2) ON CONFLICT (username) DO NOTHING RETURNING id",
+  "query": "INSERT INTO users (email, created_at) VALUES ($1, $2) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -25,5 +25,5 @@
       false
     ]
   },
-  "hash": "9fa1675bf677994c81f32864216dab3db227a7b731611f4215b4591633dc72bf"
+  "hash": "f9bf5952e0dc5fda4fbb54c0cff51e8f405331b02aa7eeff27e2791492aba64d"
 }
