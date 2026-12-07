@@ -35,6 +35,8 @@ export type DataGridProps = {
   fit?: boolean
   empty?: React.ReactNode
   className?: string
+  // Called when the visible window comes within a screen of the last row (load the next page).
+  onEnd?: () => void
 }
 
 // Opt-in timing for the perf page: each scroll-driven render is measured as "grid-scroll".
@@ -94,6 +96,8 @@ export function DataGrid(props: DataGridProps) {
   }, [controlled, sort, rows, byKey])
   const rowAt = (r: number) => rows[perm ? perm[r] : r]
 
+  // Kept identical while the maxima stay the same, so live data does not re-render unchanged rows.
+  const lastMaxes = useRef(new Map<number, number>())
   const maxes = useMemo(() => {
     const m = new Map<number, number>()
     columns.forEach((c, i) => {
@@ -102,7 +106,9 @@ export function DataGrid(props: DataGridProps) {
       for (const row of rows) mx = Math.max(mx, Number(row[i]) || 0)
       m.set(i, mx)
     })
-    return m
+    const p = lastMaxes.current
+    if (m.size === p.size && [...m].every(([k, v]) => p.get(k) === v)) return p
+    return (lastMaxes.current = m)
   }, [columns, rows])
 
   // Viewport and the visible window. Scroll positions live in refs; state changes only when the window moves.
@@ -148,6 +154,11 @@ export function DataGrid(props: DataGridProps) {
     })
   }
   useEffect(() => () => cancelAnimationFrame(frame.current), [])
+  const { onEnd } = props
+  const nearEnd = rows.length > 0 && view.r1 + (view.r1 - view.r0) >= rows.length
+  useEffect(() => {
+    if (nearEnd) onEnd?.()
+  }, [nearEnd, rows.length, onEnd])
 
   // Selection: anchor..focus rectangle in display coordinates.
   const [sel, setSel] = useState<{ a: Cell; f: Cell } | null>(null)

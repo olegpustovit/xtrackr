@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react"
 import { api, ApiError, message, type Config, type Me, type Workspace } from "./api"
+import { Events } from "./Events"
 import { Explore } from "./Explore"
 import { FilterBar } from "./Filters"
+import { Funnels } from "./Funnels"
 import { Overview } from "./Overview"
 import { Palette, type Command } from "./Palette"
+import { Realtime } from "./Realtime"
 import { BASE, href, navigate, onLink, useRoute } from "./route"
 import { Settings } from "./Settings"
 import { SignIn } from "./SignIn"
@@ -63,6 +66,9 @@ export const VIEWS = [
   { page: "settings", label: "Settings", key: "s" },
 ] as const
 
+// Views that need the insights module on the server.
+const INSIGHTS_ONLY: string[] = ["realtime", "funnels", "events"]
+
 // Params that follow the user from view to view.
 const GLOBAL = ["w", "site", "range", "from", "to", "f"]
 export function viewHref(page: string, extra: Record<string, string> = {}) {
@@ -80,6 +86,12 @@ const typing = (t: EventTarget | null) =>
 function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => Promise<void> }) {
   const { page, params } = useRoute()
   const [palette, setPalette] = useState(false)
+  // false when the server was built without insights: its views are hidden.
+  const [insights, setInsights] = useState(true)
+  useEffect(() => {
+    api("/api/insights/meta").catch((e) => e instanceof ApiError && e.status === 404 && setInsights(false))
+  }, [])
+  const views = VIEWS.filter((v) => insights || !INSIGHTS_ONLY.includes(v.page))
   const ws = me.workspaces.find((w) => w.id === params.get("w")) ?? me.workspaces[0]
   const site = ws?.sites.find((s) => s === params.get("site")) ?? ws?.sites[0]
   const range = rangeOf(params)
@@ -92,6 +104,7 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
   const view: View = { ctx, ws, site, range, params }
   const logout = () => api("/api/auth/logout", "POST").then(() => navigate(href("", {})), fail).then(reload)
   const current = VIEWS.find((v) => v.page === page) ?? VIEWS[0]
+  const unavailable = !insights && INSIGHTS_ONLY.includes(current.page)
 
   // Single-key view shortcuts and Cmd/Ctrl+K, never while typing.
   useEffect(() => {
@@ -102,7 +115,7 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
         return
       }
       if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector("dialog[open]")) return
-      const v = VIEWS.find((v) => v.key === e.key)
+      const v = views.find((v) => v.key === e.key)
       if (v) {
         e.preventDefault()
         navigate(viewHref(v.page))
@@ -110,10 +123,11 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
     }
     addEventListener("keydown", onKey)
     return () => removeEventListener("keydown", onKey)
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [insights])
 
   const commands: Command[] = [
-    ...VIEWS.map((v) => ({ group: "Go to", label: v.label, hint: v.key.toUpperCase(), run: () => navigate(viewHref(v.page)) })),
+    ...views.map((v) => ({ group: "Go to", label: v.label, hint: v.key.toUpperCase(), run: () => navigate(viewHref(v.page)) })),
     ...PRESETS.map((p) => ({ group: "Range", label: p.key === "today" ? "Today" : `Last ${p.label}`, run: () => setParams({ range: p.key === "30d" ? undefined : p.key, from: undefined, to: undefined }) })),
     ...me.workspaces.flatMap((w) => w.sites.map((s) => ({ group: "Site", label: `${s}`, hint: w.name, run: () => setParams({ w: w.id, site: s }) }))),
     ...Object.entries(DIM_LABELS)
@@ -161,7 +175,7 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
         </button>
       </header>
       <nav className="rail" aria-label="Views">
-        {VIEWS.map((v) => (
+        {views.map((v) => (
           <a key={v.page} href={viewHref(v.page)} onClick={onLink} aria-current={v === current ? "page" : undefined} aria-keyshortcuts={v.key}>
             {v.label}
             <kbd>{v.key.toUpperCase()}</kbd>
@@ -182,7 +196,15 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
             {oidcError(callbackError, config)}
           </p>
         )}
-        {current.page === "" ? (
+        {unavailable ? (
+          <section className="empty">
+            <h2>{current.label} is not available</h2>
+            <p className="muted">This server was built without the insights module.</p>
+            <a className="text-link" href={viewHref("")} onClick={onLink}>
+              Go to Overview
+            </a>
+          </section>
+        ) : current.page === "" ? (
           <Overview {...view} />
         ) : current.page === "explore" ? (
           <Explore {...view} />
@@ -190,24 +212,16 @@ function Shell({ config, me, reload }: { config: Config; me: Me; reload: () => P
           <div className="scroll-page">
             <Settings ctx={ctx} ws={ws} install={params.get("install")} />
           </div>
+        ) : current.page === "realtime" ? (
+          <Realtime {...view} />
+        ) : current.page === "funnels" ? (
+          <Funnels {...view} />
         ) : (
-          <Placeholder title={current.label} />
+          <Events {...view} />
         )}
       </main>
       {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
     </div>
-  )
-}
-
-// Realtime, Funnels and Events are built separately on this shell.
-function Placeholder({ title }: { title: string }) {
-  return (
-    <section className="pane placeholder">
-      <header className="pane-head">
-        <h2>{title}</h2>
-      </header>
-      <p className="muted pad">Not built yet.</p>
-    </section>
   )
 }
 

@@ -16,7 +16,8 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 const email = (b: Body) => (b.email ?? "").trim().toLowerCase()
 const known = ["alice@example.com", "bob@example.com", "carol@example.com", "nadia@northwind.dev"]
 
-export function createMock() {
+// insights: false answers like a server built without the insights module (404 on its endpoints).
+export function createMock({ insights = true } = {}) {
   let authed = false
   const state = clone(me)
   const team: Record<string, { user_id: string; email: string; role: string }[]> = clone(members)
@@ -56,6 +57,7 @@ export function createMock() {
     }
     if (route === "GET /report") return ok(fakeReport(u.searchParams))
     const mine = (site: string | null) => state.workspaces.some((w) => w.sites.includes(site ?? ""))
+    if (!insights && (parts[0] === "insights" || parts[2] === "insights")) return err(404, "Not found")
     if (parts[0] === "insights") {
       const q = u.searchParams
       const site = method === "GET" ? q.get("site") : body.site
@@ -74,9 +76,16 @@ export function createMock() {
           return ok(realtime(site))
         case "POST /insights/funnel":
           if (!(body.steps?.length >= 2 && body.steps.length <= 8)) return err(400, "A funnel needs 2 to 8 steps")
-          return ok(funnel(site, body.from, body.to, body.steps))
-        case "GET /insights/events":
-          return ok(rawEvents(site, q.get("from") ?? "", q.get("to") ?? "", q.get("before"), Math.min(Number(q.get("limit") ?? 200), 5000)))
+          return ok(funnel(site, body.from, body.to, body.steps, body.window ?? null))
+        case "GET /insights/events": {
+          const ws = state.workspaces.find((w) => w.sites.includes(site))!
+          // Filters as in the dashboard URL: repeated f=dim:op:value
+          const filters = q.getAll("f").flatMap((f) => {
+            const m = /^([a-z_]+):([a-z_]+):(.*)$/s.exec(f)
+            return m ? [{ dim: m[1], op: m[2], value: m[2] === "in" ? m[3].split(",") : m[3] }] : []
+          })
+          return ok(rawEvents(site, q.get("from") ?? "", q.get("to") ?? "", q.get("before"), Math.min(Number(q.get("limit") ?? 200), 5000), ipMode[ws.id] ?? "full", filters))
+        }
       }
       return err(404, "Not found")
     }

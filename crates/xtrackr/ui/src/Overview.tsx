@@ -9,7 +9,7 @@ import { href, onLink } from "./route"
 import { AddSite } from "./Settings"
 import { Split } from "./Split"
 import { addFilter, filtersOf, granularityFor, previous, runQuery, setParams, stampOf, useData, type Range } from "./state"
-import { Pane, Seg } from "./ui"
+import { GeoCredit, Pane, Seg } from "./ui"
 
 const KPIS = ["visitors", "pageviews", "sessions", "bounce_rate", "avg_session_seconds", "conversions", "revenue_cents"] as const
 // Metrics where a rise is bad news.
@@ -204,8 +204,10 @@ export function Overview({ ctx, ws, site, range, params }: View) {
                 key={t.dim}
                 title={t.dim === "device" ? "Technology" : t.title}
                 actions={t.dim === "device" ? <Seg label="Technology" value={tech} options={TECH} onChange={setTech} /> : undefined}
+                className={dim === "country" && data.tops.country ? "with-credit" : undefined}
               >
                 <TopTable dim={dim} metric={top.metric} data={data.tops[dim]} />
+                {dim === "country" && data.tops.country && <GeoCredit />}
               </Pane>
             )
           })}

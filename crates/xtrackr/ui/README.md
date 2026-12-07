@@ -20,19 +20,23 @@ bun run test && bun run typecheck && bun run lint && bun run build
 | `src/DataGrid.tsx` | Virtualized grid |
 | `src/Chart.tsx` | `TimeChart`, `Sparkline`, `BarChart`, `useSize` |
 | `src/Split.tsx` | Draggable split panes |
-| `src/ui.tsx` | `Pane`, `Seg`, `Field`, `Confirm`, `Code`, `Copy`, `Err` |
+| `src/ui.tsx` | `Pane`, `Seg`, `Field`, `Confirm`, `Code`, `Copy`, `Err`, `GeoCredit` (DB-IP attribution, required wherever geo data shows), `NoSite` |
 | `src/Filters.tsx` | Global filter chips (`FilterBar`) and editable rows (`FilterRows`) |
 | `src/Overview.tsx`, `src/Explore.tsx` | Views |
+| `src/Realtime.tsx` | Polls `/api/insights/realtime` every 5 s while the tab is visible; `reuse` keeps unchanged rows as the same objects |
+| `src/Funnels.tsx` | Steps in the URL (`?st=kind:op:value` repeated, `?fw=` window seconds), `funnelRows` conversion math |
+| `src/Events.tsx` | Raw events, keyset pages of 200 (`before=<last id>`, global filters as repeated `f=`), detail pane |
 | `src/Settings.tsx`, `src/SignIn.tsx` | Account screens |
 | `mock/` | Fake API (`api.ts`), synthetic 120-day event stream (`data.ts`), insights endpoints (`insights.ts`) |
 | `perf.html`, `src/perf.tsx` | Dev-only grid scroll benchmark (not in the build) |
 
 ## Adding a view
 
-Realtime, Funnels and Events render `Placeholder` in `App.tsx`. Replace the branch with your component; it receives
+Add the view to `VIEWS` and a branch in `Shell` in `App.tsx`; it receives
 `View`: `{ ctx, ws, site, range, params }` (`range` has `from`/`to` as UTC dates, `to` exclusive; use `stampOf(date)` for the
 insights API). Filters are `filtersOf(params)`. Fill the content area with `Pane`s and `Split`s; the page itself never scrolls.
-Shortcuts and palette entries come from `VIEWS`.
+Shortcuts and palette entries come from `VIEWS`. Views in `INSIGHTS_ONLY` are hidden when `GET /api/insights/meta` returns 404
+(a server built without insights).
 
 ## Components
 
@@ -51,6 +55,7 @@ Renders only the visible rows and columns; 100k rows scroll at 60 fps (perf page
 | `rowHeight` | `number` | Default 24 |
 | `empty` | `ReactNode` | Shown with no rows |
 | `className` | `string` | `compact` hides row lines (top-N tables) |
+| `onEnd` | `() => void` | Called when the visible window is within a screen of the last row (load the next page) |
 
 Keyboard: arrows, Shift+arrows (extend), Ctrl+arrows, Home/End, Ctrl+Home/End, PageUp/PageDown, Ctrl+A, Ctrl+C (TSV of the
 selection, raw values), Enter, Escape. Headers: click sorts, drag reorders, drag the right edge resizes.
@@ -65,7 +70,8 @@ selection, raw values), Enter, Escape. Headers: click sorts, drag reorders, drag
 
 ### `Split`
 `{ id, dir?: "row" | "column", initial?: 0..1, min?: px, children: [a, b] }`. Drag or arrow keys move the divider, double click
-resets; the fraction is kept in localStorage under `xt.split.<id>`.
+resets; the fraction is kept in localStorage under `xt.split.<id>`. A null second child hides the divider and the first
+fills the space without remounting (detail panes).
 
 ### `Pane`, `Seg`
 `Pane { title, actions?, className?, children }`: header row (28px) plus a scrolling body. `Seg { value, options: [value, label][], onChange, label }`.

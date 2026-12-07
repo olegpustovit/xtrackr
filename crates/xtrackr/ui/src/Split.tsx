@@ -13,6 +13,7 @@ export function Split({
   dir?: "row" | "column"
   initial?: number
   min?: number
+  // A null second child hides the divider and lets the first fill the space (the first stays mounted).
   children: [React.ReactNode, React.ReactNode]
 }) {
   const key = "xt.split." + id
@@ -54,19 +55,21 @@ export function Split({
   }
 
   return (
-    <div ref={box} className={"split split-" + dir} style={{ [prop]: tpl(frac) }}>
+    <div ref={box} className={"split split-" + dir} style={{ [prop]: children[1] ? tpl(frac) : "minmax(0, 1fr)" }}>
       <div className="pane-slot">{children[0]}</div>
-      <div
-        className="divider"
-        role="separator"
-        aria-orientation={dir === "row" ? "vertical" : "horizontal"}
-        aria-valuenow={Math.round(frac * 100)}
-        tabIndex={0}
-        onPointerDown={drag}
-        onKeyDown={nudge}
-        onDoubleClick={() => (setFrac(initial), localStorage.removeItem(key))}
-      />
-      <div className="pane-slot">{children[1]}</div>
+      {children[1] && (
+        <div
+          className="divider"
+          role="separator"
+          aria-orientation={dir === "row" ? "vertical" : "horizontal"}
+          aria-valuenow={Math.round(frac * 100)}
+          tabIndex={0}
+          onPointerDown={drag}
+          onKeyDown={nudge}
+          onDoubleClick={() => (setFrac(initial), localStorage.removeItem(key))}
+        />
+      )}
+      {children[1] && <div className="pane-slot">{children[1]}</div>}
     </div>
   )
 }
