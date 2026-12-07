@@ -14,7 +14,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 sqlx.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 chrono.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
@@ -22,4 +22,5 @@ tracing.workspace = true
 maxminddb.workspace = true
 
 [dev-dependencies]
+xtrackr-core.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

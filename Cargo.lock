@@ -2667,6 +2667,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "xtrackr-core",
 ]
 
 [[package]]

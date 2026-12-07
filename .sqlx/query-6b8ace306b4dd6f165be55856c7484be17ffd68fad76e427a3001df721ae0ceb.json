@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO insights_settings (tenant_id, ip_mode) VALUES ($1, $2)\n        ON CONFLICT (tenant_id) DO UPDATE SET ip_mode = EXCLUDED.ip_mode",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int2"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b8ace306b4dd6f165be55856c7484be17ffd68fad76e427a3001df721ae0ceb"
+}

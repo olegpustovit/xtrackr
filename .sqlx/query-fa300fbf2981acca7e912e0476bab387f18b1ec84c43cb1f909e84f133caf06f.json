@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH w AS (\n            SELECT date_trunc('minute', $2::timestamptz, 'UTC') AS m\n        ), r AS MATERIALIZED (\n            SELECT e.id, e.ts, e.name, e.path, e.referrer, e.browser_id, c.country, c.city\n            FROM w, events e\n            LEFT JOIN event_context c ON c.client_id = e.client_id AND c.site = $1\n            WHERE e.site = $1 AND e.ts >= (SELECT m FROM w) - interval '29 minutes'\n              AND e.ts < (SELECT m FROM w) + interval '1 minute'\n        )\n        SELECT json_build_object(\n            'visitors_5m', (SELECT count(DISTINCT browser_id) FROM r WHERE ts >= $2::timestamptz - interval '5 minutes'),\n            'visitors_30m', (SELECT count(DISTINCT browser_id) FROM r),\n            'pageviews_30m', (SELECT count(*) FROM r WHERE name = 'pageview'),\n            'minutes', (\n                SELECT json_agg(json_build_object(\n                           't', to_char(g AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),\n                           'pageviews', coalesce(p.n, 0)) ORDER BY g)\n                FROM w, generate_series(w.m - interval '29 minutes', w.m, interval '1 minute') g\n                LEFT JOIN (SELECT date_trunc('minute', ts, 'UTC') AS t, count(*) AS n\n                           FROM r WHERE name = 'pageview' GROUP BY 1) p ON p.t = g),\n            'pages', (\n                SELECT coalesce(json_agg(json_build_object('key', k, 'count', n) ORDER BY n DESC, k), '[]')\n                FROM (SELECT path AS k, count(DISTINCT browser_id) AS n FROM r WHERE name = 'pageview'\n                      GROUP BY 1 HAVING count(DISTINCT browser_id) > 0 ORDER BY 2 DESC, 1 LIMIT 10) t),\n            'countries', (\n                SELECT coalesce(json_agg(json_build_object('key', k, 'count', n) ORDER BY n DESC, k), '[]')\n                FROM (SELECT country AS k, count(DISTINCT browser_id) AS n FROM r WHERE country IS NOT NULL\n                      GROUP BY 1 HAVING count(DISTINCT browser_id) > 0 ORDER BY 2 DESC, 1 LIMIT 10) t),\n            'referrers', (\n                SELECT coalesce(json_agg(json_build_object('key', k, 'count', n) ORDER BY n DESC, k), '[]')\n                FROM (SELECT referrer AS k, count(DISTINCT browser_id) AS n FROM r\n                      WHERE name = 'pageview' AND referrer IS NOT NULL\n                      GROUP BY 1 HAVING count(DISTINCT browser_id) > 0 ORDER BY 2 DESC, 1 LIMIT 10) t),\n            'recent', (\n                SELECT coalesce(json_agg(json_build_object(\n                           'id', id, 'ts', to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),\n                           'name', name, 'path', path, 'referrer', referrer, 'country', country, 'city', city)\n                           ORDER BY ts DESC, id DESC), '[]')\n                FROM (SELECT * FROM r ORDER BY ts DESC, id DESC LIMIT $3) x)\n        )::text AS \"live!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "live!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fa300fbf2981acca7e912e0476bab387f18b1ec84c43cb1f909e84f133caf06f"
+}

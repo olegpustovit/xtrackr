@@ -108,7 +108,7 @@ pub(crate) mod tests {
             #[cfg(feature = "insights")]
             insights: crate::insights::Insights::new(
                 pool.clone(),
-                xtrackr_insights::capture::WriterConfig {
+                xtrackr_insights::capture::Config {
                     queue: 1,
                     batch: 1,
                     flush: Duration::from_secs(1),

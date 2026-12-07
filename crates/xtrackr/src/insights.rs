@@ -167,16 +167,14 @@ impl Insights {
                 ip,
                 ip_mode,
                 consent,
-                raw.sw.and_then(|w| i16::try_from(w).ok()).filter(|w| *w > 0),
+                raw.sw
+                    .and_then(|w| i16::try_from(w).ok())
+                    .filter(|w| *w > 0),
                 raw.ut.as_deref(),
                 raw.ux.as_deref(),
                 self.geo.as_ref(),
             );
-            if self
-                .writer
-                .try_submit(context)
-                .is_err()
-            {
+            if self.writer.try_submit(context).is_err() {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -302,15 +300,23 @@ struct EventsParams {
     limit: Option<u32>,
 }
 
+/// Filters come as repeated `f=dim:op:value`, as in the dashboard URL.
 async fn events(
     State(app): State<AppState>,
     SignedIn(user): SignedIn,
     q: Result<Query<EventsParams>, QueryRejection>,
+    pairs: Result<Query<Vec<(String, String)>>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(p) = q.map_err(|_| ApiError::BadRequest("expected site, from and to (RFC 3339)"))?;
+    let Query(pairs) = pairs.map_err(|_| ApiError::BadRequest("invalid query string"))?;
+    let filters = pairs
+        .iter()
+        .filter(|(k, _)| k == "f")
+        .map(|(_, v)| query::Filter::parse(v))
+        .collect::<Result<Vec<_>, _>>()?;
     let site = site_access(&app, &user, &p.site).await?;
     let limit = p.limit.unwrap_or(EVENTS_LIMIT);
-    let page = query::events(&app.pool, &site, p.from, p.to, p.before, limit).await?;
+    let page = query::events(&app.pool, &site, p.from, p.to, p.before, limit, &filters).await?;
     Ok(json(StatusCode::OK, page))
 }
 

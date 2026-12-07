@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ip_mode FROM insights_settings WHERE tenant_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ip_mode",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "insights_settings",
+            "name": "ip_mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aa1c3b46d6b622f698a641ee36dd3d44f10e7e1c87b346842302603ff6c30a09"
+}
