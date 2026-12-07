@@ -4,10 +4,12 @@ mod config;
 mod handlers;
 mod replay;
 mod routes;
+mod user;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: xtrackr [serve] | xtrackr replay ... | xtrackr bench ...";
+const USAGE: &str =
+    "usage: xtrackr [serve] | xtrackr user add ... | xtrackr replay ... | xtrackr bench ...";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,6 +35,7 @@ fn main() -> ExitCode {
         let rest = args.get(1..).unwrap_or_default();
         match args.first().map(String::as_str) {
             None | Some("serve") => bootstrap::serve().await,
+            Some("user") => user::run(rest).await,
             Some("replay") => replay::run(rest).await,
             Some("bench") => bench::run(rest).await,
             Some("help" | "-h" | "--help") => {

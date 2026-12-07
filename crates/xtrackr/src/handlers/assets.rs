@@ -1,4 +1,6 @@
 //! Embedded static files: the snippet, the dashboard UI and the health check.
+use axum::extract::Path;
+use axum::http::StatusCode;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS};
 use axum::response::{IntoResponse, Response};
 
@@ -24,6 +26,19 @@ pub async fn index() -> Response {
         axum::http::HeaderValue::from_static("DENY"),
     );
     res
+}
+
+/// Client-side routes: any /dashboard/* path without a file extension.
+pub async fn dashboard_path(Path(rest): Path<String>) -> Response {
+    if rest
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'))
+    {
+        StatusCode::NOT_FOUND.into_response()
+    } else {
+        index().await
+    }
 }
 
 pub async fn app_js() -> Response {

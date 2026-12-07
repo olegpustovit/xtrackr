@@ -1,58 +1,20 @@
-//! Owner dashboard API: login, logout, sites, report.
+//! GET /api/report for a site of one of the signed-in user's workspaces.
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::header::{CACHE_CONTROL, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::CACHE_CONTROL;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 use xtrackr_core::components::stats;
 
-use super::auth::ADMIN_LOGOUT;
-use super::{ApiError, AppState, Text, parse};
+use super::auth::SignedIn;
+use super::{ApiError, AppState};
 
 /// Rows per top list in a report.
 const TOP_ROWS: i64 = 20;
 /// Longest report range in days.
 const MAX_DAYS: i64 = 400;
-
-#[derive(Deserialize)]
-struct Login<'a> {
-    #[serde(borrow)]
-    token: Text<'a>,
-}
-
-pub async fn login(State(app): State<AppState>, body: Bytes) -> Result<Response, ApiError> {
-    let b: Login = parse(&body)?;
-    let cookie = app.keys.login(&b.token).ok_or(ApiError::Unauthorized)?;
-    Ok((StatusCode::NO_CONTENT, [(SET_COOKIE, cookie)]).into_response())
-}
-
-pub async fn logout() -> Response {
-    (
-        StatusCode::NO_CONTENT,
-        [(SET_COOKIE, HeaderValue::from_static(ADMIN_LOGOUT))],
-    )
-        .into_response()
-}
-
-fn require_admin(app: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    if app.keys.is_admin(headers) {
-        Ok(())
-    } else {
-        Err(ApiError::Unauthorized)
-    }
-}
-
-pub async fn sites(State(app): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    require_admin(&app, &headers)?;
-    let sites = stats::sites(&app.pool)
-        .await
-        .map_err(|e| ApiError::internal("list sites", e))?;
-    Ok(([(CACHE_CONTROL, "no-store")], Json(sites)).into_response())
-}
 
 #[derive(Deserialize)]
 pub struct ReportQuery {
@@ -63,14 +25,19 @@ pub struct ReportQuery {
 
 pub async fn report(
     State(app): State<AppState>,
-    headers: HeaderMap,
+    SignedIn(user): SignedIn,
     query: Result<Query<ReportQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
-    require_admin(&app, &headers)?;
     let Query(q) =
         query.map_err(|_| ApiError::BadRequest("expected site, from and to (YYYY-MM-DD)"))?;
     let (from, to) = range(q.from, q.to)?;
-    let report = stats::report(&app.pool, &q.site, from, to, TOP_ROWS)
+    let site = q.site.trim().to_ascii_lowercase();
+    // Only sites of the user's workspaces; anything else looks like it does not exist.
+    app.accounts
+        .site_tenant_for_user(user.id, &site)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let report = stats::report(&app.pool, &site, from, to, TOP_ROWS)
         .await
         .map_err(|e| ApiError::internal("build report", e))?;
     Ok(([(CACHE_CONTROL, "no-store")], Json(report)).into_response())

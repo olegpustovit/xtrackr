@@ -1,96 +1,87 @@
-//! Cookies, the admin session and the webhook bearer token.
-//! Secrets are reduced to keyed digests at startup; requests compare digests in constant time.
-use axum::http::header::{AUTHORIZATION, COOKIE};
-use axum::http::{HeaderMap, HeaderValue};
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-use subtle::ConstantTimeEq;
+//! Cookies, dashboard sessions, the signed-in user extractor and the CSRF guard.
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::header::{CONTENT_TYPE, COOKIE, ORIGIN};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use chrono::Utc;
 use uuid::Uuid;
+use xtrackr_core::components::account::User;
 
-type HmacSha256 = Hmac<Sha256>;
+use super::{ApiError, AppState};
 
 pub const ID_COOKIE: &str = "xt_id";
-pub const ADMIN_COOKIE: &str = "xt_admin";
-pub const ADMIN_LOGOUT: &str = "xt_admin=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict";
+pub const SESSION_COOKIE: &str = "xt_session";
+const SESSION_CLEAR: &str = "xt_session=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax";
 
-#[derive(Clone)]
-pub struct Keys {
-    mac: HmacSha256,
-    /// hex(HMAC(ID_KEY, "admin:" + ADMIN_TOKEN)), the admin cookie value.
-    admin: [u8; 64],
-    webhook: Option<[u8; 32]>,
+/// Set-Cookie for a new dashboard session.
+pub fn session_cookie(
+    token: &str,
+    days: u32,
+) -> Result<HeaderValue, axum::http::header::InvalidHeaderValue> {
+    HeaderValue::try_from(format!(
+        "{SESSION_COOKIE}={token}; Max-Age={}; Path=/; HttpOnly; Secure; SameSite=Lax",
+        u64::from(days) * 86_400
+    ))
 }
 
-impl Keys {
-    pub fn new(
-        id_key: &[u8],
-        admin_token: &str,
-        webhook_token: Option<&str>,
-    ) -> anyhow::Result<Self> {
-        let mac =
-            HmacSha256::new_from_slice(id_key).map_err(|_| anyhow::anyhow!("invalid ID key"))?;
-        let mut keys = Self {
-            mac,
-            admin: [0; 64],
-            webhook: None,
-        };
-        keys.admin = keys.admin_value(admin_token);
-        keys.webhook = webhook_token.map(|t| keys.digest(b"webhook:", t));
-        Ok(keys)
-    }
+pub fn session_clear() -> HeaderValue {
+    HeaderValue::from_static(SESSION_CLEAR)
+}
 
-    fn digest(&self, label: &[u8], value: &str) -> [u8; 32] {
-        let mut m = self.mac.clone();
-        m.update(label);
-        m.update(value.as_bytes());
-        m.finalize().into_bytes().into()
-    }
-
-    fn admin_value(&self, token: &str) -> [u8; 64] {
-        hex(&self.digest(b"admin:", token))
-    }
-
-    /// Set-Cookie value for a successful login, or None when the token is wrong.
-    pub fn login(&self, token: &str) -> Option<HeaderValue> {
-        let candidate = self.admin_value(token);
-        if !bool::from(candidate.ct_eq(&self.admin)) {
-            return None;
+/// The user of the request's session cookie, if it is live.
+pub async fn current_user(app: &AppState, headers: &HeaderMap) -> Result<Option<User>, ApiError> {
+    match cookie(headers, SESSION_COOKIE) {
+        Some(token) if !token.is_empty() => {
+            Ok(app.accounts.session_user(token, Utc::now()).await?)
         }
-        let mut v = Vec::with_capacity(128);
-        v.extend_from_slice(b"xt_admin=");
-        v.extend_from_slice(&candidate);
-        v.extend_from_slice(b"; Path=/; HttpOnly; Secure; SameSite=Strict");
-        HeaderValue::from_bytes(&v).ok()
-    }
-
-    pub fn is_admin(&self, headers: &HeaderMap) -> bool {
-        cookie(headers, ADMIN_COOKIE).is_some_and(|v| v.as_bytes().ct_eq(&self.admin[..]).into())
-    }
-
-    pub fn webhook_enabled(&self) -> bool {
-        self.webhook.is_some()
-    }
-
-    pub fn webhook_ok(&self, headers: &HeaderMap) -> bool {
-        let Some(expected) = &self.webhook else {
-            return false;
-        };
-        let token = headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "));
-        token.is_some_and(|t| self.digest(b"webhook:", t.trim()).ct_eq(expected).into())
+        _ => Ok(None),
     }
 }
 
-fn hex(bytes: &[u8; 32]) -> [u8; 64] {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = [0; 64];
-    for (i, b) in bytes.iter().enumerate() {
-        out[2 * i] = DIGITS[usize::from(b >> 4)];
-        out[2 * i + 1] = DIGITS[usize::from(b & 15)];
+/// The signed-in user; 401 otherwise.
+pub struct SignedIn(pub User);
+
+impl FromRequestParts<AppState> for SignedIn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &AppState) -> Result<Self, ApiError> {
+        current_user(app, &parts.headers)
+            .await?
+            .map(SignedIn)
+            .ok_or(ApiError::SIGNED_OUT)
     }
-    out
+}
+
+/// CSRF guard for /api: state-changing requests must be JSON and, when an Origin is sent, same-origin.
+pub async fn csrf(State(app): State<AppState>, req: Request, next: Next) -> Response {
+    match check_csrf(req.method(), req.headers(), &app.public.origin) {
+        Ok(()) => next.run(req).await,
+        Err(e) => e.into_response(),
+    }
+}
+
+fn check_csrf(method: &Method, headers: &HeaderMap, origin: &str) -> Result<(), ApiError> {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return Ok(());
+    }
+    let json = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+    if !json {
+        return Err(ApiError::Forbidden(
+            "expected Content-Type: application/json",
+        ));
+    }
+    match headers.get(ORIGIN) {
+        Some(o) if !o.as_bytes().eq_ignore_ascii_case(origin.as_bytes()) => {
+            Err(ApiError::Forbidden("cross-origin request"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// First value of cookie `name` across all Cookie headers.
@@ -138,11 +129,7 @@ impl IdCookie {
 
 #[cfg(test)]
 mod tests {
-    use hmac::Mac;
-
     use super::*;
-
-    const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut h = HeaderMap::new();
@@ -155,46 +142,53 @@ mod tests {
         h
     }
 
-    fn expected_admin(token: &str) -> String {
-        let mut m = HmacSha256::new_from_slice(KEY).unwrap();
-        m.update(format!("admin:{token}").as_bytes());
-        m.finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
-    }
-
     #[test]
-    fn admin_cookie_is_keyed_hmac_of_token() {
-        let keys = Keys::new(KEY, "tok", None).unwrap();
-        let set = keys.login("tok").unwrap();
-        let want = expected_admin("tok");
+    fn session_cookie_attributes() {
         assert_eq!(
-            set.to_str().unwrap(),
-            format!("xt_admin={want}; Path=/; HttpOnly; Secure; SameSite=Strict")
+            session_cookie("tok", 30).unwrap().to_str().unwrap(),
+            "xt_session=tok; Max-Age=2592000; Path=/; HttpOnly; Secure; SameSite=Lax"
         );
-        assert!(keys.login("tok2").is_none());
-        assert!(keys.login("").is_none());
-        assert!(keys.is_admin(&headers(&[("cookie", &format!("a=1; xt_admin={want}"))])));
-        assert!(!keys.is_admin(&headers(&[("cookie", "xt_admin=00")])));
-        assert!(!keys.is_admin(&headers(&[(
-            "cookie",
-            &format!("xt_admin={}", expected_admin("other"))
-        )])));
-        assert!(!keys.is_admin(&HeaderMap::new()));
+        assert!(
+            session_clear()
+                .to_str()
+                .unwrap()
+                .starts_with("xt_session=; Max-Age=0; Path=/;")
+        );
     }
 
     #[test]
-    fn webhook_bearer() {
-        let off = Keys::new(KEY, "a", None).unwrap();
-        assert!(!off.webhook_enabled());
-        assert!(!off.webhook_ok(&headers(&[("authorization", "Bearer ")])));
-        let on = Keys::new(KEY, "a", Some("hook")).unwrap();
-        assert!(on.webhook_ok(&headers(&[("authorization", "Bearer hook")])));
-        assert!(!on.webhook_ok(&headers(&[("authorization", "Bearer hook2")])));
-        assert!(!on.webhook_ok(&headers(&[("authorization", "hook")])));
-        assert!(!on.webhook_ok(&HeaderMap::new()));
+    fn csrf_rules() {
+        let origin = "https://xt.example.com";
+        let ok = |m: Method, h: &[(&str, &str)]| check_csrf(&m, &headers(h), origin).is_ok();
+        assert!(ok(Method::GET, &[]));
+        assert!(ok(Method::POST, &[("content-type", "application/json")]));
+        assert!(ok(
+            Method::DELETE,
+            &[
+                ("content-type", "Application/JSON; charset=utf-8"),
+                ("origin", "https://XT.example.com")
+            ]
+        ));
+        assert!(!ok(Method::POST, &[]));
+        assert!(!ok(Method::POST, &[("content-type", "text/plain")]));
+        assert!(!ok(
+            Method::POST,
+            &[("content-type", "application/x-www-form-urlencoded")]
+        ));
+        for bad in [
+            "https://evil.com",
+            "null",
+            "https://xt.example.com:444",
+            "http://xt.example.com",
+        ] {
+            assert!(
+                !ok(
+                    Method::POST,
+                    &[("content-type", "application/json"), ("origin", bad)]
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
