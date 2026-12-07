@@ -13,7 +13,7 @@ It is also the reference implementation for a paper on first-party tracking unde
 - **Deduplication.** Events are unique by client event ID. Orders have one row per order ID, whether they come from the script, a back-end webhook or retries. The script's report keeps the attribution fields (page, referrer, UTM). The webhook's report sets the value, currency and customer. Both are single-row `INSERT ... ON CONFLICT` writes.
 - **Workspaces.** Each workspace owns its sites, members and order-webhook token. Identity resolution never crosses workspaces: the same email on two workspaces is two customers.
 - **Dashboard.** Pageviews, visitors, sessions, conversions and revenue with the change against the previous period, a daily chart, an hour-by-weekday heatmap, and top pages, referrers, UTM sources and events. Settings cover sites with their install snippet, members, the webhook token and your account.
-- **Sign-in.** Username and password (argon2id), with optional OpenID Connect sign-in such as Microapps ID. OIDC lives in its own crate, `crates/oidc`, and the server compiles it only with the `oidc` Cargo feature (on by default). Without the feature or the `XTRACKR_OIDC_*` settings, the server has no OIDC code path.
+- **Sign-in.** Email and password (argon2id), with optional OpenID Connect sign-in such as Microapps ID. OIDC lives in its own crate, `crates/oidc`, and the server compiles it only with the `oidc` Cargo feature (on by default). Without the feature or the `XTRACKR_OIDC_*` settings, the server has no OIDC code path.
 - **Replay harness.** `xtrackr replay` runs recorded sessions (OTTO dataset format) through the same core code without HTTP, in FPTA mode or in a plain browser-pixel baseline mode, with simulated identity loss. See [docs/replay.md](docs/replay.md).
 - **Benchmark.** `xtrackr bench` measures ingest throughput, latency percentiles, CPU time and RSS. See [docs/bench.md](docs/bench.md).
 
@@ -44,7 +44,7 @@ You need Rust 1.100 and PostgreSQL. Migrations are embedded and run at startup.
 export XTRACKR_DATABASE_URL=postgres://user:pass@127.0.0.1:5432/xtrackr
 export XTRACKR_PUBLIC_URL=https://xtrackr.example.com  # origin for the CSRF check and the OIDC callback
 export XTRACKR_ID_KEY=...                     # at least 32 bytes; keys identifier hashes and the OIDC flow cookie
-echo 'a long password' | cargo run --release -p xtrackr -- user add --username you --workspace 'My sites' --site example.com
+echo 'a long password' | cargo run --release -p xtrackr -- user add --email you@example.com --workspace 'My sites' --site example.com
 cargo run --release -p xtrackr                # listens on 127.0.0.1:8790
 ```
 

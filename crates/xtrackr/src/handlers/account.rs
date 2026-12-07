@@ -70,7 +70,7 @@ pub async fn config(State(app): State<AppState>) -> Response {
 
 #[derive(Deserialize)]
 struct SignUp {
-    username: String,
+    email: String,
     password: String,
     workspace: String,
 }
@@ -84,23 +84,20 @@ pub async fn signup(State(app): State<AppState>, body: Bytes) -> Result<Response
     let now = Utc::now();
     let user = app
         .accounts
-        .sign_up(&b.username, &b.password, &workspace, now)
+        .sign_up(&b.email, &b.password, &workspace, now)
         .await?;
     signed_in(&app, &user, now).await
 }
 
 #[derive(Deserialize)]
 struct Login {
-    username: String,
+    email: String,
     password: String,
 }
 
 pub async fn login(State(app): State<AppState>, body: Bytes) -> Result<Response, ApiError> {
     let b: Login = parse(&body)?;
-    let user = app
-        .accounts
-        .verify_password(&b.username, &b.password)
-        .await?;
+    let user = app.accounts.verify_password(&b.email, &b.password).await?;
     signed_in(&app, &user, Utc::now()).await
 }
 
@@ -245,7 +242,7 @@ enum RoleIn {
 
 #[derive(Deserialize)]
 struct NewMember {
-    username: String,
+    email: String,
     role: RoleIn,
 }
 
@@ -262,7 +259,7 @@ pub async fn add_member(
     };
     let member = app
         .accounts
-        .add_member(user.id, tenant, &b.username, role, Utc::now())
+        .add_member(user.id, tenant, &b.email, role, Utc::now())
         .await?;
     Ok(json(StatusCode::CREATED, member))
 }

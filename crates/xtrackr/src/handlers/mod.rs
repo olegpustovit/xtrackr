@@ -139,12 +139,10 @@ impl ApiError {
 impl From<AccountError> for ApiError {
     fn from(e: AccountError) -> Self {
         match e {
-            AccountError::InvalidUsername => {
-                Self::BadRequest("username must be 3 to 32 of a-z, 0-9, '.', '_' or '-'")
-            }
+            AccountError::InvalidEmail => Self::BadRequest("invalid email"),
             AccountError::WeakPassword => Self::BadRequest("password must be 10 to 256 characters"),
             AccountError::InvalidHost => Self::BadRequest("invalid site host"),
-            AccountError::BadCredentials => Self::Unauthorized("Wrong username or password"),
+            AccountError::BadCredentials => Self::Unauthorized("Wrong email or password"),
             AccountError::Forbidden => Self::Forbidden("not allowed"),
             AccountError::NotFound => Self::NotFound,
             AccountError::Conflict => Self::Conflict("already exists"),
