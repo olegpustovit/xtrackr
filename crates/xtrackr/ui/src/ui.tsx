@@ -126,3 +126,16 @@ export function Seg<T extends string>({ value, options, onChange, label }: { val
     </div>
   )
 }
+
+// Required by the DB-IP Lite licence wherever geo data is shown.
+export const GeoCredit = () => (
+  <p className="credit">
+    IP geolocation by{" "}
+    <a className="text-link" href="https://db-ip.com" target="_blank" rel="noopener">
+      DB-IP
+    </a>{" "}
+    (db-ip.com), CC BY 4.0
+  </p>
+)
+
+export const NoSite = () => <p className="muted pad">Pick a site in the top bar.</p>

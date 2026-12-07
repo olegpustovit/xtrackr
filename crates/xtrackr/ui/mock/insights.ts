@@ -166,9 +166,14 @@ export function toCsv(r: ReturnType<typeof runQuery>) {
   return [r.columns.map((c) => c.name), ...r.rows].map((row) => row.map(cell).join(",")).join("\n") + "\n"
 }
 
-export const EVENT_COLUMNS = ["id", "ts", "name", "path", "referrer", "browser_id", "session_id", "customer_id", "ip", "country", "city", "os", "device", "browser", "screen_w", "language"]
+export const EVENT_COLUMNS = ["id", "ts", "name", "path", "referrer", "browser_id", "session_id", "customer_id", "ip", "country", "region", "city", "os", "device", "browser", "screen_w", "language"]
+// What the workspace's IP mode leaves of an address; every 11th event comes without consent and never has one.
+export function storedIp(e: Ev, mode: string) {
+  if (mode === "off" || e.id % 11 === 0) return null
+  return mode === "truncated" ? e.ip.replace(/\.\d+$/, ".0") : e.ip
+}
 // Keyset pages over raw events, newest first.
-export function rawEvents(site: string, from: string, to: string, before: string | null, limit: number) {
+export function rawEvents(site: string, from: string, to: string, before: string | null, limit: number, ipMode = "full", filters: Filter[] = []) {
   const ds = dataset(site)
   const columns = EVENT_COLUMNS.map((name) => ({ name, type: name === "id" || name === "screen_w" ? "int" : name === "ts" ? "time" : "string" }))
   if (!ds) return { columns, rows: [], next: null }
@@ -179,52 +184,77 @@ export function rawEvents(site: string, from: string, to: string, before: string
   for (; i >= 0 && rows.length < limit; i--) {
     const e = ds.ev[i]
     if (e.ts < lo) break
-    rows.push([e.id, iso(e.ts), e.name, e.path, e.referrer, e.bid, e.sid, e.cid, e.ip, e.country, e.city, e.os, e.device, e.browser, e.sw, e.language])
+    if (!filters.every((f) => match(dim(ds, e, f.dim), f))) continue
+    rows.push([e.id, iso(e.ts), e.name, e.path, e.referrer, e.bid, e.sid, e.cid, storedIp(e, ipMode), e.country, e.region, e.city, e.os, e.device, e.browser, e.sw, e.language])
   }
   const next = rows.length === limit && i >= 0 && ds.ev[i].ts >= lo ? String(rows[rows.length - 1][0]) : null
   return { columns, rows, next }
 }
 
-// Recent activity, scaled up so the realtime view has something to move.
-export function realtime(site: string) {
+// Recent activity that drifts every 5 s so the realtime view has something to move.
+// The tail is a fake event every 2.5 s: event n always has the same content, so old rows stay put as new ones arrive.
+export function realtime(site: string, now = Date.now()) {
   const ds = dataset(site)
-  const now = Date.now()
-  const minute = Math.floor(now / 60_000)
+  const minute = Math.floor(now / 60_000), tick = Math.floor(now / 5000)
   const wave = (m: number) => Math.round(9 + 5 * Math.sin(m / 7) + ((m * 7919) % 11) - 5)
   const minutes = Array.from({ length: 30 }, (_, k) => ({ t: iso((minute - 29 + k) * 60_000), pageviews: ds ? Math.max(0, wave(minute - 29 + k)) : 0 }))
-  const top = (dim: string) =>
-    ds ? runQuery({ site, from: iso(now - 7 * 86_400_000), to: iso(now + 60_000), metrics: ["pageviews"], dimensions: [dim], limit: 8 }).rows.map(([key, n]) => ({ key: String(key), count: Math.max(1, Math.round(Number(n) / 160)) })) : []
+  // The current minute is still filling up.
+  if (ds) minutes[29].pageviews = Math.round((minutes[29].pageviews * (now % 60_000)) / 60_000)
+  const top = (dim: string) => {
+    if (!ds) return []
+    let base = tops.get(site + dim)
+    if (!base) tops.set(site + dim, (base = runQuery({ site, from: iso(now - 7 * 86_400_000), to: iso(now + 60_000), metrics: ["visitors"], dimensions: [dim], limit: 10 }).rows))
+    return base
+      .map(([key, n], i) => ({ key: String(key), count: Math.max(1, Math.round((Number(n) / 90) * (1 + 0.3 * Math.sin(tick / 3 + i * 1.3)))) }))
+      .sort((a, b) => b.count - a.count)
+  }
+  const recent = []
+  for (let k = 0, n = Math.floor(now / 2500); ds && k < 30; k++, n--) {
+    const e = ds.ev[(n * 7919) % ds.ev.length]
+    recent.push({ id: n, ts: iso(n * 2500), name: e.name, path: e.path, referrer: e.referrer, country: e.country, city: e.city })
+  }
+  const v5 = ds ? 11 + Math.round(4 * Math.sin(tick / 9)) + (tick % 3) : 0
   return {
-    visitors_5m: ds ? 14 + (minute % 9) : 0,
+    visitors_5m: v5,
+    visitors_30m: ds ? v5 * 4 + 9 + Math.round(3 * Math.sin(tick / 17)) : 0,
     pageviews_30m: minutes.reduce((s, m) => s + m.pageviews, 0),
     minutes,
     pages: top("page"),
     countries: top("country"),
     referrers: top("referrer"),
+    recent,
   }
 }
+const tops = new Map<string, unknown[][]>()
 
-type Step = { kind: "page" | "event"; value: string }
-export function funnel(site: string, from: string, to: string, steps: Step[]) {
+type Step = { kind: "page" | "event"; op?: "eq" | "contains"; value: string }
+// Without a window a session counts for step k when it reached steps 1..k in order; with a window (seconds)
+// the same holds per visitor, within that time of their first step.
+export function funnel(site: string, from: string, to: string, steps: Step[], window: number | null = null) {
   const ds = dataset(site)
   const reached = new Array(steps.length).fill(0)
+  const hit = (e: Ev, s: Step) => {
+    const v = s.kind === "page" ? (e.name === "pageview" ? e.path : null) : e.name
+    return v !== null && (s.op === "contains" ? v.includes(s.value) : v === s.value)
+  }
   if (ds) {
     const lo = Date.parse(from), hi = Date.parse(to)
-    const progress = new Map<number, number>()
+    const progress = new Map<string | number, { k: number; t0: number }>()
     for (const e of ds.ev) {
       if (e.ts < lo || e.ts >= hi) continue
-      const k = progress.get(e.si) ?? 0
-      if (k >= steps.length) continue
-      const s = steps[k]
-      if (s.kind === "page" ? e.name === "pageview" && e.path === s.value : e.name === s.value) {
-        progress.set(e.si, k + 1)
-        reached[k]++
+      const id = window ? e.bid : e.si
+      const p = progress.get(id) ?? { k: 0, t0: e.ts }
+      if (p.k >= steps.length || (window && p.k > 0 && e.ts - p.t0 > window * 1000)) continue
+      if (hit(e, steps[p.k])) {
+        if (p.k === 0) p.t0 = e.ts
+        reached[p.k++]++
+        progress.set(id, p)
       }
     }
   }
   return {
     steps: steps.map((s, k) => ({
-      label: s.kind === "page" ? s.value : `Event: ${s.value}`,
+      label: `${s.kind === "page" ? "Page" : "Event"} ${s.op === "contains" ? "contains" : "is"} ${s.value}`,
       sessions: reached[k],
       conversion: reached[0] ? Math.round((reached[k] / reached[0]) * 10000) / 10000 : 0,
       dropoff: k ? reached[k - 1] - reached[k] : 0,

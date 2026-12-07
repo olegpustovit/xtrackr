@@ -1,9 +1,9 @@
 "use no memo" // Forms re-render rarely; skipping the compiler keeps the bundle in budget.
 import { useEffect, useState } from "react"
-import { api, type Member, type Workspace } from "./api"
+import { api, ApiError, type Member, type Workspace } from "./api"
 import type { Ctx } from "./App"
 import { href, navigate, onLink } from "./route"
-import { Code, Confirm, Err, Field } from "./ui"
+import { Code, Confirm, Err, Field, GeoCredit } from "./ui"
 
 export const SNIPPET =
   "<script>window.xt=window.xt||function(){(xt.q=xt.q||[]).push(arguments)};xt('init',{endpoint:'/x'})</script>\n<script async src=\"/x/x.js\"></script>"
@@ -58,6 +58,7 @@ export function Settings({ ctx, ws, install }: { ctx: Ctx; ws: Workspace | undef
       </header>
       {ws && owner && <Sites ctx={ctx} ws={ws} install={install} />}
       {ws && <Members ctx={ctx} ws={ws} />}
+      {ws && <Insights ctx={ctx} ws={ws} />}
       {ws && owner && <Webhook ctx={ctx} ws={ws} />}
       <Workspaces ctx={ctx} current={ws} />
       <Account ctx={ctx} />
@@ -256,6 +257,83 @@ function Members({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
           </button>
         </form>
       )}
+    </Section>
+  )
+}
+
+const IP_MODES = [
+  ["full", "Full", "Stores each visitor's full IP address. Anyone in this workspace can see it per event."],
+  ["truncated", "Truncated", "Stores the address with the last part zeroed (/24 or /48), so it no longer points to one household."],
+  ["off", "Off", "Stores no IP addresses. Location is still looked up when the event arrives, then the address is dropped."],
+] as const
+
+// Hidden when the server is built without the insights module (404).
+function Insights({ ctx, ws }: { ctx: Ctx; ws: Workspace }) {
+  const [mode, setMode] = useState<{ ws: string; saved: string; value: string } | null>(null)
+  const [missing, setMissing] = useState(false)
+  const [loadError, setLoadError] = useState("")
+  const [saved, setSaved] = useState(false)
+  const a = useAction(ctx)
+  const owner = ws.role === "owner"
+  const url = `/api/workspaces/${ws.id}/insights`
+  useEffect(() => {
+    let live = true
+    setSaved(false)
+    api<{ ip_mode: string }>(url).then(
+      (r) => live && setMode({ ws: ws.id, saved: r.ip_mode, value: r.ip_mode }),
+      (e) => live && (e instanceof ApiError && e.status === 404 ? setMissing(true) : setLoadError(ctx.fail(e))),
+    )
+    return () => {
+      live = false
+    }
+  }, [url])
+  if (missing) return null
+  const m = mode?.ws === ws.id ? mode : null
+  const save = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!m) return
+    a.run(async () => {
+      const r = await api<{ ip_mode: string }>(url, "PUT", { ip_mode: m.value })
+      setMode({ ...m, saved: r.ip_mode, value: r.ip_mode })
+      setSaved(true)
+    })
+  }
+  return (
+    <Section id="insights" title="Insights" text="What xtrackr keeps of visitor IP addresses. Events sent without consent never keep one.">
+      {!m && !loadError ? (
+        <span className="sk" style={{ height: 96 }} />
+      ) : (
+        m && (
+          <form className="form" onSubmit={save}>
+            <fieldset className="modes" disabled={!owner || a.busy}>
+              <legend className="label">IP storage</legend>
+              {IP_MODES.map(([v, l, t]) => (
+                <label key={v} className="mode">
+                  <input type="radio" name="ip_mode" value={v} checked={m.value === v} onChange={() => (setMode({ ...m, value: v }), setSaved(false))} />
+                  <span className="strong">{l}</span>
+                  <span className="muted">{t}</span>
+                </label>
+              ))}
+            </fieldset>
+            {owner ? (
+              <div className="actions">
+                <button type="submit" disabled={a.busy || m.value === m.saved}>
+                  Save
+                </button>
+                {saved && (
+                  <span className="pos" role="status">
+                    Saved. Applies to new events.
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p className="hint">Only owners can change this.</p>
+            )}
+          </form>
+        )
+      )}
+      <Err text={loadError || a.error} />
+      <GeoCredit />
     </Section>
   )
 }
