@@ -104,9 +104,7 @@ impl App {
         ids: &[(IdentifierKind, &str)],
         at: DateTime<Utc>,
     ) -> Result<Resolution, IdentityError> {
-        // Integration: pass `tenant` once Identity::identify takes it.
-        let _ = tenant;
-        self.identity.identify(browsers, ids, at).await
+        self.identity.identify(tenant, browsers, ids, at).await
     }
 }
 
@@ -150,7 +148,9 @@ impl From<AccountError> for ApiError {
             AccountError::Forbidden => Self::Forbidden("not allowed"),
             AccountError::NotFound => Self::NotFound,
             AccountError::Conflict => Self::Conflict("already exists"),
-            e @ (AccountError::Hash | AccountError::Db(_)) => Self::internal("account", e),
+            e @ (AccountError::Hash | AccountError::Entropy | AccountError::Db(_)) => {
+                Self::internal("account", e)
+            }
         }
     }
 }

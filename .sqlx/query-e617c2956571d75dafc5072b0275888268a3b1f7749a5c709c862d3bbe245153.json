@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH tenant AS (\n            INSERT INTO tenants (name, created_at)\n            SELECT 'Benchmark', now() WHERE NOT EXISTS (SELECT 1 FROM sites WHERE host = $1)\n            RETURNING id\n         )\n         INSERT INTO sites (host, tenant_id, created_at)\n         SELECT $1, id, now() FROM tenant",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e617c2956571d75dafc5072b0275888268a3b1f7749a5c709c862d3bbe245153"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_advisory_xact_lock(key)::text FROM (\n                    SELECT DISTINCT hashtextextended(raw_key::text, $2) AS key\n                    FROM unnest($1::bigint[]) AS raw_key\n                ) scoped ORDER BY key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "pg_advisory_xact_lock",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "250b3300f8feae8e59df7a6006a775c7383a57014e77670ed78927aae6e8f8ce"
+}

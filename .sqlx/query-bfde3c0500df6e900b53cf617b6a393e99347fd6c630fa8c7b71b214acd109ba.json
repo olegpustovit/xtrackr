@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH target AS (\n                        SELECT id, merged_into FROM customers WHERE id = $1 AND tenant_id = $5 FOR NO KEY UPDATE\n                    ), attached_events AS (\n                        UPDATE events SET customer_id = target.id FROM target, sites\n                        WHERE events.site = sites.host AND sites.tenant_id = $5\n                        AND target.merged_into IS NULL AND browser_id = ANY($2)\n                        AND customer_id IS NULL AND ts >= $3 AND ts <= $4\n                        RETURNING 1\n                    ), attached_orders AS (\n                        UPDATE orders SET customer_id = target.id FROM target, sites\n                        WHERE orders.site = sites.host AND sites.tenant_id = $5\n                        AND target.merged_into IS NULL AND browser_id = ANY($2) AND customer_id IS NULL\n                    )\n                    SELECT merged_into, (SELECT count(*) FROM attached_events) AS \"rehydrated!\" FROM target",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "merged_into",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "customers",
+            "name": "merged_into"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rehydrated!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "UuidArray",
+        "Timestamptz",
+        "Timestamptz",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true,
+      null
+    ]
+  },
+  "hash": "bfde3c0500df6e900b53cf617b6a393e99347fd6c630fa8c7b71b214acd109ba"
+}

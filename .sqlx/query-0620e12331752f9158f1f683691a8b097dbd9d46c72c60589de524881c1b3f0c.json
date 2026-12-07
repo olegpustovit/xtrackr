@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, merged_into FROM customers WHERE id IN (\n                    SELECT i.customer_id FROM identifiers i\n                    JOIN unnest($1::smallint[], $2::bytea[]) AS k(kind, hash) USING (kind, hash)\n                    UNION\n                    SELECT customer_id FROM browser_customers WHERE browser_id = ANY($3)\n                ) ORDER BY id FOR NO KEY UPDATE",
+  "query": "SELECT id, merged_into FROM customers WHERE tenant_id = $4 AND id IN (\n                    SELECT i.customer_id FROM identifiers i\n                    JOIN unnest($1::smallint[], $2::bytea[]) AS k(kind, hash) USING (kind, hash)\n                    WHERE i.tenant_id = $4\n                    UNION\n                    SELECT customer_id FROM browser_customers WHERE tenant_id = $4 AND browser_id = ANY($3)\n                ) ORDER BY id FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -30,7 +30,8 @@
       "Left": [
         "Int2Array",
         "ByteaArray",
-        "UuidArray"
+        "UuidArray",
+        "Int8"
       ]
     },
     "nullable": [
@@ -38,5 +39,5 @@
       true
     ]
   },
-  "hash": "beecd495a7c31c846dbdb8c1eb4aeae3f41a0bb390d93aa24a733148b39a6f42"
+  "hash": "0620e12331752f9158f1f683691a8b097dbd9d46c72c60589de524881c1b3f0c"
 }

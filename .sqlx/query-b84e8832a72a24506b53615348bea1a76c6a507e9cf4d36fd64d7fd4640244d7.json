@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM sites WHERE tenant_id = $1 AND host = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b84e8832a72a24506b53615348bea1a76c6a507e9cf4d36fd64d7fd4640244d7"
+}

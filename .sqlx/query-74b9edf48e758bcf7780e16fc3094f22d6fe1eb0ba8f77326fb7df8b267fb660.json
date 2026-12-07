@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE orders SET site = 'other.example.com' WHERE order_id = 'foreign'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "74b9edf48e758bcf7780e16fc3094f22d6fe1eb0ba8f77326fb7df8b267fb660"
+}

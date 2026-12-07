@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO customers (created_at) VALUES ($1) RETURNING id",
+  "query": "INSERT INTO customers (created_at, tenant_id) VALUES ($1, $2) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Timestamptz"
+        "Timestamptz",
+        "Int8"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "54b7fb3bf0ffa7528d6cbdfae83d1515e6bbc70ebd20fc78e4d5986b7ea0fdf7"
+  "hash": "d223fc39190ec8dcf2869a898276dc8e370d5b407cdc4ffc24c97b8754e57bba"
 }

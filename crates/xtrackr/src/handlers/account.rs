@@ -151,7 +151,14 @@ pub async fn password(
     let b: Password = parse(&body)?;
     app.accounts
         .set_password(user.id, b.current.as_deref(), &b.new)
-        .await?;
+        .await
+        .map_err(|e| match e {
+            // 401 would read as "signed out" in the dashboard.
+            xtrackr_core::components::account::AccountError::BadCredentials => {
+                ApiError::Forbidden("Wrong current password")
+            }
+            e => e.into(),
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

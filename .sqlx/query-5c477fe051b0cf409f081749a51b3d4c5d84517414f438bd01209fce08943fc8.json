@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH tenant AS (INSERT INTO tenants (name, created_at) VALUES ('Test', now()) RETURNING id),\n              registered AS (\n                  INSERT INTO sites (host, tenant_id, created_at)\n                  SELECT host, id, now() FROM tenant CROSS JOIN unnest($1::text[]) AS host\n              )\n         SELECT id AS \"id!\" FROM tenant",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tenants",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5c477fe051b0cf409f081749a51b3d4c5d84517414f438bd01209fce08943fc8"
+}

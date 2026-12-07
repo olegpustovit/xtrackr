@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO events (\n                client_id, site, browser_id, session_id, customer_id, ts, name, path,\n                referrer, utm_source, utm_medium, utm_campaign, browser_family, order_id, value_cents, currency\n             )\n             SELECT batch.client_id, batch.site, batch.browser_id, batch.session_id, bc.customer_id,\n                    batch.ts, batch.name, batch.path, batch.referrer, batch.utm_source,\n                    batch.utm_medium, batch.utm_campaign, batch.browser_family, batch.order_id, batch.value_cents,\n                    batch.currency\n             FROM UNNEST(\n                 $1::uuid[], $2::text[], $3::uuid[], $4::uuid[], $5::timestamptz[], $6::text[], $7::text[],\n                 $8::text[], $9::text[], $10::text[], $11::text[], $12::int2[], $13::text[], $14::int8[],\n                 $15::text[]\n             ) AS batch (client_id, site, browser_id, session_id, ts, name, path, referrer,\n                         utm_source, utm_medium, utm_campaign, browser_family, order_id, value_cents, currency)\n             LEFT JOIN sites s ON s.host = batch.site\n             LEFT JOIN browser_customers bc ON bc.tenant_id = s.tenant_id AND bc.browser_id = batch.browser_id\n             ON CONFLICT (client_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "TextArray",
+        "UuidArray",
+        "UuidArray",
+        "TimestamptzArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int2Array",
+        "TextArray",
+        "Int8Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b46874f3797f224807ba4b320f0de08dc99bf9dd1f6c1740457f92e08fb80a0"
+}
