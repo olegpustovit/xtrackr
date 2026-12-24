@@ -1,4 +1,4 @@
-.PHONY: db check test deploy
+.PHONY: db check test release
 db:
 	bash scripts/dev-db.sh
 check:
@@ -8,5 +8,5 @@ check:
 	node --test crates/xtrackr/assets/x.test.mjs
 test:
 	cargo t --workspace
-deploy:
-	bash scripts/deploy.sh
+release:
+	bash scripts/build-release.sh

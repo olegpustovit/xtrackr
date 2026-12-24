@@ -78,6 +78,24 @@ make check     # fmt, clippy, Rust tests (cargo t), snippet tests
 | `crates/xtrackr` | Binary: HTTP server, `replay`, `bench`; the snippet in `assets/`; the dashboard in `ui/` |
 | `docs` | Protocol, snippet, replay and benchmark documentation |
 
+## Deploy
+
+Deploys go through the Aquifer MCP server as app `xtrackr`. Build with `make release`
+(Linux arm64, glibc 2.35) with Zig and `cargo-zigbuild` installed, then follow
+Aquifer's `guide`. Never build on the VM.
+
+| Setting | Value |
+| --- | --- |
+| Release folder | `target/aquifer-release` |
+| Start file | `xtrackr` at the release root, with no arguments |
+| Health endpoint | `/healthz`. The live Aquifer health path is unset and currently probes `/`. |
+| Port | `8790` |
+| Required secrets | `XTRACKR_DATABASE_URL`, `XTRACKR_ID_KEY` |
+
+The configured Microapps ID and same-origin proxy integrations use
+`XTRACKR_OIDC_CLIENT_SECRET` and `XTRACKR_PROXY_KEY` respectively. The geo database
+stays outside the release at the path configured in `XTRACKR_GEO_DB`.
+
 ## License
 
 [MIT](LICENSE).
